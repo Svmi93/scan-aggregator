@@ -18,6 +18,7 @@ import { api } from '../api/client.js';
 const CATEGORIES = [
   { key: 'for_you', label: 'Pour toi', icon: Heart },
   { key: 'trending', label: 'Tendances', icon: Flame },
+  { key: 'popular_manga', label: 'Mangas', icon: BookOpen },
   { key: 'popular_manhwa', label: 'Manhwas', icon: Sparkles },
   { key: 'top', label: 'Mieux notés', icon: Trophy },
   { key: 'finished', label: 'Terminés', icon: CheckCircle2 },

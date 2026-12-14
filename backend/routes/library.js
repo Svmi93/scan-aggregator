@@ -378,6 +378,7 @@ router.patch('/:id', async (req, res) => {
     tags,
     reading_mode,
     reading_direction,
+    origin_country,
     status,
   } = req.body || {};
 
@@ -402,6 +403,7 @@ router.patch('/:id', async (req, res) => {
       tags,
       reading_mode,
       reading_direction,
+      origin_country,
       status,
     });
 

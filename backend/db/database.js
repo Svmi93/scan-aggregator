@@ -210,6 +210,7 @@ export async function initDatabase() {
         tags TEXT NOT NULL DEFAULT '[]',
         reading_mode TEXT,
         reading_direction TEXT,
+        origin_country TEXT,
         status TEXT NOT NULL DEFAULT 'READING' CHECK(status IN ('READING', 'PLAN_TO_READ', 'COMPLETED')),
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       )
@@ -256,6 +257,7 @@ export async function initDatabase() {
       ['tags', "ALTER TABLE library ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'"],
       ['reading_mode', 'ALTER TABLE library ADD COLUMN reading_mode TEXT'],
       ['reading_direction', 'ALTER TABLE library ADD COLUMN reading_direction TEXT'],
+      ['origin_country', 'ALTER TABLE library ADD COLUMN origin_country TEXT'],
     ];
 
     for (const [col, sql] of migrations) {
@@ -330,6 +332,7 @@ function normalizeLibraryRow(row) {
     tags: sanitizeTags(row.tags),
     reading_mode: VALID_READING_MODES.has(row.reading_mode) ? row.reading_mode : null,
     reading_direction: VALID_READING_DIRECTIONS.has(row.reading_direction) ? row.reading_direction : null,
+    origin_country: typeof row.origin_country === 'string' && row.origin_country ? row.origin_country : null,
   };
 }
 
@@ -515,6 +518,7 @@ export async function updateLibraryMeta(
     tags,
     reading_mode,
     reading_direction,
+    origin_country,
     status,
   }
 ) {
@@ -554,6 +558,10 @@ export async function updateLibraryMeta(
         ? reading_direction
         : null
       : undefined;
+  const originValue =
+    origin_country !== undefined && origin_country !== null
+      ? String(origin_country).trim().toUpperCase().slice(0, 12) || null
+      : null;
 
   await db.execute({
     sql: `
@@ -578,6 +586,7 @@ export async function updateLibraryMeta(
         tags = COALESCE(?, tags),
         reading_mode = CASE WHEN ? = 1 THEN ? ELSE reading_mode END,
         reading_direction = CASE WHEN ? = 1 THEN ? ELSE reading_direction END,
+        origin_country = COALESCE(?, origin_country),
         status = COALESCE(?, status),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
@@ -605,6 +614,7 @@ export async function updateLibraryMeta(
       modeValue ?? null,
       dirValue !== undefined ? 1 : 0,
       dirValue ?? null,
+      originValue,
       status ?? null,
       id,
     ],
@@ -639,6 +649,10 @@ export async function importLibraryItems(items) {
     const safeTags = JSON.stringify(sanitizeTags(raw.tags));
     const safeMode = VALID_READING_MODES.has(raw.reading_mode) ? raw.reading_mode : null;
     const safeDir = VALID_READING_DIRECTIONS.has(raw.reading_direction) ? raw.reading_direction : null;
+    const safeOrigin =
+      typeof raw.origin_country === 'string' && raw.origin_country.trim()
+        ? raw.origin_country.trim().toUpperCase().slice(0, 12)
+        : null;
 
     statements.push({
       sql: `
@@ -662,9 +676,10 @@ export async function importLibraryItems(items) {
           tags,
           reading_mode,
           reading_direction,
+          origin_country,
           status,
           updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
         ON CONFLICT(manga_url) DO UPDATE SET
           title = COALESCE(excluded.title, library.title),
           cover_url = COALESCE(excluded.cover_url, library.cover_url),
@@ -681,6 +696,7 @@ export async function importLibraryItems(items) {
           tags = CASE WHEN excluded.tags != '[]' THEN excluded.tags ELSE library.tags END,
           reading_mode = COALESCE(excluded.reading_mode, library.reading_mode),
           reading_direction = COALESCE(excluded.reading_direction, library.reading_direction),
+          origin_country = COALESCE(excluded.origin_country, library.origin_country),
           status = excluded.status
       `,
       args: [
@@ -705,6 +721,7 @@ export async function importLibraryItems(items) {
         safeTags,
         safeMode,
         safeDir,
+        safeOrigin,
         safeStatus,
         typeof raw.updated_at === 'string' ? raw.updated_at : null,
       ],

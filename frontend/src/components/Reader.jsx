@@ -201,15 +201,60 @@ export default function Reader({
   const [chapterQuery, setChapterQuery] = useState('');
   const [resumeToast, setResumeToast] = useState(null);
 
-  // Préférences de lecture persistées (priorité aux réglages propres à cette œuvre, sinon global)
-  const [readingMode, setReadingMode] = useState(
-    () => manga.reading_mode || readPref('scan-reader-mode', 'webtoon')
+  // Profil de lecture partagé par catégorie : "manga" (JP) vs "webtoon" (KR/CN/Manhwa/Manhua)
+  const [originCountry, setOriginCountry] = useState(() => manga.origin_country || null);
+  const categoryProfile = originCountry === 'JP' ? 'manga' : 'webtoon';
+
+  const readCategoryMode = useCallback((cat) => {
+    return readPref(`scan-reader-profile-${cat}-mode`, 'webtoon');
+  }, []);
+
+  const readCategoryRtl = useCallback((cat) => {
+    return readPref(`scan-reader-profile-${cat}-rtl`, 'true') === 'true';
+  }, []);
+
+  const [readingMode, setReadingMode] = useState(() =>
+    readPref(`scan-reader-profile-${manga.origin_country === 'JP' ? 'manga' : 'webtoon'}-mode`, 'webtoon')
   );
-  const [mangaRtl, setMangaRtl] = useState(() =>
-    manga.reading_direction
-      ? manga.reading_direction === 'rtl'
-      : readPref('scan-reader-rtl', 'true') === 'true'
+  const [mangaRtl, setMangaRtl] = useState(
+    () =>
+      readPref(`scan-reader-profile-${manga.origin_country === 'JP' ? 'manga' : 'webtoon'}-rtl`, 'true') ===
+      'true'
   );
+
+  // Auto-détecte Manga (JP) vs Webtoon/Manhwa (KR/CN) via AniList si non encore enregistré en base
+  useEffect(() => {
+    setOriginCountry(manga.origin_country || null);
+    if (manga.origin_country) return;
+
+    let cancelled = false;
+    api
+      .getMetadata(manga.title, {
+        source: manga.preferred_source,
+        mangaUrl: manga.manga_url,
+      })
+      .then((meta) => {
+        if (cancelled || !meta?.countryOfOrigin) return;
+        setOriginCountry(meta.countryOfOrigin);
+        if (manga.id) {
+          api
+            .updateLibraryItem(manga.id, { origin_country: meta.countryOfOrigin })
+            .then((u) => onProgressUpdated?.(u))
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [manga.id, manga.title, manga.preferred_source, manga.manga_url, manga.origin_country, onProgressUpdated]);
+
+  // Applique automatiquement le profil de la catégorie active (Manga vs Webtoon/Manhwa)
+  useEffect(() => {
+    setReadingMode(readCategoryMode(categoryProfile));
+    setMangaRtl(readCategoryRtl(categoryProfile));
+  }, [categoryProfile, readCategoryMode, readCategoryRtl]);
   const [widthKey, setWidthKey] = useState(() => readPref('scan-reader-width', 'md'));
   const [brightness, setBrightness] = useState(() =>
     Math.min(100, Math.max(45, Number(readPref('scan-reader-brightness', '100')) || 100))
@@ -1018,14 +1063,7 @@ export default function Reader({
     const keepPage = progressRef.current.page || currentPage || 1;
     setReadingMode(nextMode);
     setAutoScroll(false);
-    writePref('scan-reader-mode', nextMode);
-
-    if (manga?.id) {
-      api
-        .updateLibraryItem(manga.id, { reading_mode: nextMode })
-        .then((u) => onProgressUpdated?.(u))
-        .catch(() => {});
-    }
+    writePref(`scan-reader-profile-${categoryProfile}-mode`, nextMode);
 
     if (nextMode === 'webtoon' && pages.length > 0) {
       // Garde exactement la planche en cours quand on repasse en mode Webtoon
@@ -1039,10 +1077,15 @@ export default function Reader({
 
   function handleChangeDirection(nextRtl) {
     setMangaRtl(nextRtl);
-    writePref('scan-reader-rtl', String(nextRtl));
+    writePref(`scan-reader-profile-${categoryProfile}-rtl`, String(nextRtl));
+  }
+
+  function handleToggleCategoryProfile() {
+    const nextOrigin = categoryProfile === 'manga' ? 'KR' : 'JP';
+    setOriginCountry(nextOrigin);
     if (manga?.id) {
       api
-        .updateLibraryItem(manga.id, { reading_direction: nextRtl ? 'rtl' : 'ltr' })
+        .updateLibraryItem(manga.id, { origin_country: nextOrigin })
         .then((u) => onProgressUpdated?.(u))
         .catch(() => {});
     }
@@ -1280,11 +1323,25 @@ export default function Reader({
         {showSettings && (
           <div className="border-t border-zinc-800/80 bg-zinc-950/98 px-4 py-3.5">
             <div className="mx-auto grid max-w-5xl grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {/* Mode de lecture */}
+              {/* Mode de lecture (partagé par catégorie Manga vs Webtoon/Manhwa) */}
               <div className="space-y-1.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
-                  Mode de lecture
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Mode ({categoryProfile === 'manga' ? 'tous les Mangas' : 'Webtoons / Manhwas'})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleToggleCategoryProfile}
+                    title="Basculer cette œuvre entre la catégorie Manga et Webtoon/Manhwa"
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                      categoryProfile === 'manga'
+                        ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                        : 'bg-violet-500/20 text-violet-300 hover:bg-violet-500/30'
+                    }`}
+                  >
+                    {categoryProfile === 'manga' ? 'Manga ⇄' : 'Webtoon ⇄'}
+                  </button>
+                </div>
                 <div className="flex gap-1">
                   {READING_MODES.map(({ key, label, icon: Icon }) => (
                     <button

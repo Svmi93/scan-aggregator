@@ -288,20 +288,24 @@ export default function MangaDetail({
         if (cancelled) return;
         setMetadata(meta);
 
-        const hasOfficialFields = Boolean(meta?.status || meta?.officialChapters || meta?.siteUrl);
+        const hasOfficialFields = Boolean(
+          meta?.status || meta?.officialChapters || meta?.siteUrl || meta?.countryOfOrigin
+        );
         if (
           meta?.found &&
           hasOfficialFields &&
           manga.id &&
           ((meta.status && meta.status !== manga.publication_status) ||
             (meta.officialChapters && meta.officialChapters !== (manga.official_chapters || null)) ||
-            (meta.siteUrl && meta.siteUrl !== (manga.external_url || null)))
+            (meta.siteUrl && meta.siteUrl !== (manga.external_url || null)) ||
+            (meta.countryOfOrigin && !manga.origin_country))
         ) {
           api
             .updateLibraryItem(manga.id, {
               publication_status: meta.status || manga.publication_status,
               official_chapters: meta.officialChapters || manga.official_chapters,
               external_url: meta.siteUrl || manga.external_url,
+              origin_country: manga.origin_country || meta.countryOfOrigin || undefined,
             })
             .then((updated) => onMangaUpdated?.(updated))
             .catch(() => {});
@@ -323,6 +327,7 @@ export default function MangaDetail({
     manga.publication_status,
     manga.official_chapters,
     manga.external_url,
+    manga.origin_country,
     onMangaUpdated,
   ]);
 
@@ -794,6 +799,26 @@ export default function MangaDetail({
                 <span className="rounded-md bg-indigo-500/20 px-2 py-0.5 text-xs font-semibold text-indigo-300">
                   {manga.preferred_source}
                 </span>
+                {manga.id && onUpdateMeta && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const effectiveOrigin = manga.origin_country || metadata?.countryOfOrigin;
+                      const nextOrigin = effectiveOrigin === 'JP' ? 'KR' : 'JP';
+                      onUpdateMeta(manga.id, { origin_country: nextOrigin });
+                    }}
+                    title="Catégorie utilisée pour le profil lecteur (cliquer pour basculer Manga ↔ Webtoon/Manhwa)"
+                    className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${
+                      (manga.origin_country || metadata?.countryOfOrigin) === 'JP'
+                        ? 'border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                        : 'border-violet-500/35 bg-violet-500/15 text-violet-300 hover:bg-violet-500/25'
+                    }`}
+                  >
+                    {(manga.origin_country || metadata?.countryOfOrigin) === 'JP'
+                      ? 'Manga'
+                      : 'Webtoon / Manhwa'}
+                  </button>
+                )}
                 {chapters.length > 0 && (
                   <span className="rounded-md bg-zinc-800/90 px-2 py-0.5 text-xs text-zinc-300">
                     {chapters.length} {unitPlural} disponibles

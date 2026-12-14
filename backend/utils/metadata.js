@@ -648,7 +648,10 @@ export async function fetchDiscoverCatalog({ category = 'trending', genre = '', 
     status: undefined,
   };
 
-  if (safeCategory === 'popular_manhwa') {
+  if (safeCategory === 'popular_manga') {
+    variables.country = 'JP';
+    variables.sort = ['POPULARITY_DESC'];
+  } else if (safeCategory === 'popular_manhwa') {
     variables.country = 'KR';
     variables.sort = ['POPULARITY_DESC'];
   } else if (safeCategory === 'top') {
