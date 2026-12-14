@@ -65,6 +65,7 @@ function ReaderImage({
   priorityCenterIndex = 0,
   imgFilter,
   paged = false,
+  zoomScale = 1,
   onRegisterRef,
 }) {
   const [retryCount, setRetryCount] = useState(0);
@@ -84,6 +85,19 @@ function ReaderImage({
   const proxiedSrc = isBlobUrl ? targetUrl : api.getProxyUrl(targetUrl, referer);
 
   if (paged) {
+    const isZoomed = Math.abs(zoomScale - 1) > 0.01;
+    const pagedStyle = {
+      filter: imgFilter,
+      ...(isZoomed
+        ? {
+            height: `calc((100vh - 118px) * ${zoomScale})`,
+            maxHeight: 'none',
+            maxWidth: 'none',
+            width: 'auto',
+          }
+        : {}),
+    };
+
     return failed ? (
       <div className="flex h-[70vh] w-full max-w-md flex-col items-center justify-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-6 text-center">
         <AlertCircle className="h-6 w-6 text-amber-400" />
@@ -105,14 +119,16 @@ function ReaderImage({
       <img
         src={proxiedSrc}
         alt={`Planche ${pageIndex + 1}`}
+        data-page-index={pageIndex}
+        draggable={false}
         fetchPriority="high"
         decoding="sync"
         onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
-        style={{ filter: imgFilter }}
-        className={`block max-h-[calc(100vh-118px)] w-auto max-w-full select-none object-contain transition-opacity duration-200 ${
-          loaded ? 'opacity-100' : 'opacity-0'
-        }`}
+        style={pagedStyle}
+        className={`block select-none object-contain transition-opacity duration-200 ${
+          isZoomed ? '' : 'max-h-[calc(100vh-118px)] w-auto max-w-full'
+        } ${loaded ? 'opacity-100' : 'opacity-0'}`}
       />
     );
   }
@@ -210,10 +226,12 @@ export default function Reader({
   );
   const [isOfflineChapter, setIsOfflineChapter] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [zoomed, setZoomed] = useState(false);
-  const [zoomOrigin, setZoomOrigin] = useState('50% 40%');
+  const [zoomScale, setZoomScale] = useState(1); // 0.5 (50%) à 2.5 (250%)
   const [downloadingPage, setDownloadingPage] = useState(false);
-  const lastTapRef = useRef(0);
+  const pagedViewportRef = useRef(null);
+  const pagedDragRef = useRef(null);
+  const suppressPagedClickRef = useRef(false);
+  const pendingScrollRatioRef = useRef(null);
 
   const pageNodesRef = useRef(new Map());
   const preloadedChapterUrlsRef = useRef(new Set());
@@ -823,20 +841,59 @@ export default function Reader({
     }
   }, []);
 
-  const toggleZoomAtPoint = useCallback((clientX, clientY, targetEl) => {
-    setZoomed((prev) => {
-      if (prev) return false;
-      if (targetEl && Number.isFinite(clientX) && Number.isFinite(clientY)) {
-        const rect = targetEl.getBoundingClientRect();
-        const xPct = Math.min(85, Math.max(15, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
-        const yPct = Math.min(85, Math.max(15, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
-        setZoomOrigin(`${Math.round(xPct)}% ${Math.round(yPct)}%`);
-      } else {
-        setZoomOrigin('50% 40%');
+  // Ajuste le zoom précisément (50% → 250%) en gardant exactement la case affichée sous les yeux
+  const updateZoom = useCallback(
+    (updater) => {
+      if (!isPagedMode) {
+        const doc = document.documentElement;
+        const maxScroll = Math.max(1, doc.scrollHeight - window.innerHeight);
+        pendingScrollRatioRef.current = window.scrollY / maxScroll;
       }
-      return true;
+      setZoomScale((prev) => {
+        const raw = typeof updater === 'function' ? updater(prev) : updater;
+        const clamped = Math.min(2.5, Math.max(0.5, Math.round(raw * 10) / 10));
+        return clamped;
+      });
+    },
+    [isPagedMode]
+  );
+
+  // Restaure la position exacte en Webtoon après un zoom in/out (zéro téléportation)
+  useEffect(() => {
+    if (isPagedMode || pendingScrollRatioRef.current === null) return;
+    const ratio = pendingScrollRatioRef.current;
+    pendingScrollRatioRef.current = null;
+    const id = requestAnimationFrame(() => {
+      const doc = document.documentElement;
+      const maxScroll = Math.max(1, doc.scrollHeight - window.innerHeight);
+      window.scrollTo({ top: ratio * maxScroll, behavior: 'instant' });
     });
-  }, []);
+    return () => cancelAnimationFrame(id);
+  }, [zoomScale, isPagedMode]);
+
+  // En mode Page/Double-page, centre le scroll horizontal quand on zoom > 100%
+  useEffect(() => {
+    if (!isPagedMode || zoomScale <= 1) return;
+    const id = requestAnimationFrame(() => {
+      const box = pagedViewportRef.current;
+      if (!box) return;
+      box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2);
+    });
+    return () => cancelAnimationFrame(id);
+  }, [zoomScale, isPagedMode, currentPage]);
+
+  // Zoom précis à la molette : Ctrl + Molette sur PC (zoome les planches sans déformer l'UI)
+  useEffect(() => {
+    const onWheel = (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 0.1 : -0.1;
+      updateZoom((z) => z + step);
+    };
+
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [updateZoom]);
 
   const handleDownloadCurrentPage = useCallback(async () => {
     if (downloadingPage || pages.length === 0) return;
@@ -871,16 +928,38 @@ export default function Reader({
     }
   }, [downloadingPage, pages, currentPage, referer, manga.title, activeChapter]);
 
-  // Réinitialise le zoom quand on change de page (en mode paginé) ou de chapitre
-  useEffect(() => {
-    setZoomed(false);
-  }, [activeChapter?.url, currentPage]);
-
-  // 7. Raccourcis clavier (adaptés au mode Webtoon vs Page / Sens Manga + Espace + Plein écran F)
+  // 7. Raccourcis clavier (Flèches, Espace, Plein écran F, Zoom précis Ctrl + / - / 0)
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      // Zoom précis : Ctrl + / Ctrl - / Ctrl 0 (fonctionne aussi sur pavé numérique et clavier AZERTY)
+      if (e.ctrlKey || e.metaKey) {
+        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd' || e.code === 'Equal') {
+          e.preventDefault();
+          updateZoom((z) => z + 0.1);
+          return;
+        }
+        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract' || e.code === 'Minus') {
+          e.preventDefault();
+          updateZoom((z) => z - 0.1);
+          return;
+        }
+        if (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          updateZoom(1);
+          return;
+        }
+      }
+
+      if (e.key === 'Escape') {
+        if (Math.abs(zoomScale - 1) > 0.01) updateZoom(1);
+        else if (showSettings) setShowSettings(false);
+        else if (showDrawer) setShowDrawer(false);
+        else onBack();
+        return;
+      }
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -912,11 +991,6 @@ export default function Reader({
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         toggleFullscreen();
-      } else if (e.key === 'Escape') {
-        if (zoomed) setZoomed(false);
-        else if (showSettings) setShowSettings(false);
-        else if (showDrawer) setShowDrawer(false);
-        else onBack();
       }
     };
 
@@ -933,7 +1007,8 @@ export default function Reader({
     scrollPercent,
     goToChapterIndex,
     toggleFullscreen,
-    zoomed,
+    zoomScale,
+    updateZoom,
     showDrawer,
     showSettings,
     onBack,
@@ -974,6 +1049,10 @@ export default function Reader({
   }
 
   function handlePagedCanvasClick(e) {
+    if (suppressPagedClickRef.current) {
+      suppressPagedClickRef.current = false;
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
 
@@ -1091,19 +1170,41 @@ export default function Reader({
 
             {pages.length > 0 && (
               <>
-                <button
-                  type="button"
-                  onClick={() => toggleZoomAtPoint(null, null, null)}
-                  title={zoomed ? 'Réinitialiser le zoom (1×)' : 'Zoom rapide (1.8×) ou double-clic'}
-                  aria-label={zoomed ? 'Dézoomer' : 'Zoomer'}
-                  className={`hidden rounded-lg border p-1.5 transition sm:inline-flex ${
-                    zoomed
-                      ? 'border-indigo-500 bg-indigo-600 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
-                  }`}
+                <div
+                  title="Zoom précis : Ctrl + / Ctrl - / Ctrl 0 ou Ctrl + Molette"
+                  className="hidden items-center rounded-lg border border-zinc-800 bg-zinc-900 sm:inline-flex"
                 >
-                  {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
-                </button>
+                  <button
+                    type="button"
+                    disabled={zoomScale <= 0.5}
+                    onClick={() => updateZoom((z) => z - 0.1)}
+                    aria-label="Dézoomer (Ctrl -)"
+                    className="px-1.5 py-1.5 text-zinc-300 transition hover:text-white disabled:opacity-35"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateZoom(1)}
+                    title="Réinitialiser à 100% (Ctrl 0)"
+                    className={`min-w-[40px] px-1 py-1 text-[11px] font-semibold transition ${
+                      Math.abs(zoomScale - 1) > 0.01
+                        ? 'text-indigo-300 hover:text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {Math.round(zoomScale * 100)}%
+                  </button>
+                  <button
+                    type="button"
+                    disabled={zoomScale >= 2.5}
+                    onClick={() => updateZoom((z) => z + 0.1)}
+                    aria-label="Zoomer (Ctrl +)"
+                    className="px-1.5 py-1.5 text-zinc-300 transition hover:text-white disabled:opacity-35"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                </div>
 
                 <button
                   type="button"
@@ -1357,6 +1458,36 @@ export default function Reader({
 
               <div className="flex flex-wrap items-center gap-2">
                 {pages.length > 0 && (
+                  <div className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900 sm:hidden">
+                    <button
+                      type="button"
+                      disabled={zoomScale <= 0.5}
+                      onClick={() => updateZoom((z) => z - 0.1)}
+                      aria-label="Dézoomer"
+                      className="px-2 py-1 text-zinc-300 disabled:opacity-35"
+                    >
+                      <ZoomOut className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateZoom(1)}
+                      className="px-1.5 py-1 text-[11px] font-semibold text-indigo-300"
+                    >
+                      {Math.round(zoomScale * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      disabled={zoomScale >= 2.5}
+                      onClick={() => updateZoom((z) => z + 0.1)}
+                      aria-label="Zoomer"
+                      className="px-2 py-1 text-zinc-300 disabled:opacity-35"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {pages.length > 0 && (
                   <button
                     type="button"
                     disabled={downloadingPage}
@@ -1516,27 +1647,50 @@ export default function Reader({
           Aucune planche détectée pour ce chapitre.
         </main>
       ) : isPagedMode ? (
-        /* Mode 1 Page ou 2 Pages (Manga classique) */
+        /* Mode 1 Page ou 2 Pages (Manga classique avec zoom précis in-place + drag si zoomé) */
         <main
+          ref={pagedViewportRef}
           onClick={handlePagedCanvasClick}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            toggleZoomAtPoint(e.clientX, e.clientY, e.currentTarget);
+          onMouseDown={(e) => {
+            if (zoomScale <= 1) return;
+            const box = pagedViewportRef.current;
+            if (!box) return;
+            pagedDragRef.current = {
+              x: e.clientX,
+              y: e.clientY,
+              scrollLeft: box.scrollLeft,
+              scrollTop: box.scrollTop,
+              moved: false,
+            };
           }}
-          onTouchEnd={(e) => {
-            const now = Date.now();
-            if (now - lastTapRef.current < 280) {
-              const t = e.changedTouches?.[0];
-              if (t) toggleZoomAtPoint(t.clientX, t.clientY, e.currentTarget);
+          onMouseMove={(e) => {
+            const drag = pagedDragRef.current;
+            const box = pagedViewportRef.current;
+            if (!drag || !box) return;
+            const dx = e.clientX - drag.x;
+            const dy = e.clientY - drag.y;
+            if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+              drag.moved = true;
             }
-            lastTapRef.current = now;
+            box.scrollLeft = drag.scrollLeft - dx;
+            box.scrollTop = drag.scrollTop - dy;
           }}
-          className="flex min-h-screen cursor-pointer flex-col items-center justify-center overflow-hidden px-2 pb-16 pt-14"
+          onMouseUp={() => {
+            if (pagedDragRef.current?.moved) {
+              suppressPagedClickRef.current = true;
+            }
+            pagedDragRef.current = null;
+          }}
+          onMouseLeave={() => {
+            pagedDragRef.current = null;
+          }}
+          className={`flex min-h-screen flex-col px-2 pb-16 pt-14 ${
+            zoomScale > 1
+              ? 'h-screen cursor-grab items-start justify-start overflow-auto active:cursor-grabbing'
+              : 'cursor-pointer items-center justify-center'
+          }`}
         >
-          <div
-            className="flex max-w-full items-center justify-center gap-1 transition-transform duration-200 ease-out"
-            style={zoomed ? { transform: 'scale(1.8)', transformOrigin: zoomOrigin } : undefined}
-          >
+          <div className="mx-auto flex items-center justify-center gap-1">
             {visiblePagedIndices.map((idx) => (
               <ReaderImage
                 key={`${activeChapter?.url}-${idx}`}
@@ -1544,44 +1698,37 @@ export default function Reader({
                 referer={referer}
                 pageIndex={idx}
                 imgFilter={imgFilter}
+                zoomScale={zoomScale}
                 paged
               />
             ))}
           </div>
-          <p className="mt-2 text-[11px] text-zinc-600">
-            Clic {mangaRtl ? 'gauche = suivante · droite = précédente' : 'droite = suivante · gauche = précédente'} · double-tap = zoom · F = plein écran
+          <p className="mx-auto mt-2 text-[11px] text-zinc-600">
+            Clic {mangaRtl ? 'gauche = suivante · droite = précédente' : 'droite = suivante · gauche = précédente'} · Ctrl +/-/0 ou Ctrl+Molette = zoom · F = plein écran
           </p>
         </main>
       ) : (
-        /* Mode Webtoon (Vertical continu sans marge) */
-        <main
-          onClick={() => {
-            if (autoScroll) {
-              setAutoScroll(false);
-              return;
-            }
-            if (showSettings) setShowSettings(false);
-            else setShowHud((v) => !v);
-          }}
-          onDoubleClick={(e) => {
-            e.stopPropagation();
-            toggleZoomAtPoint(e.clientX, e.clientY, e.currentTarget);
-          }}
-          onTouchEnd={(e) => {
-            const now = Date.now();
-            if (now - lastTapRef.current < 280) {
-              const t = e.changedTouches?.[0];
-              if (t) toggleZoomAtPoint(t.clientX, t.clientY, e.currentTarget);
-            }
-            lastTapRef.current = now;
-          }}
-          className="mx-auto min-h-screen cursor-pointer overflow-x-clip pb-24 pt-14"
-          style={{ maxWidth: activeWidth.maxWidth }}
-        >
-          <div
-            className="flex flex-col gap-0 transition-transform duration-200 ease-out"
-            style={zoomed ? { transform: 'scale(1.75)', transformOrigin: zoomOrigin } : undefined}
+        /* Mode Webtoon (Vertical continu avec zoom largeur précis sans saut de scroll) */
+        <div className={zoomScale > 1 ? 'w-full overflow-x-auto' : 'w-full'}>
+          <main
+            onClick={() => {
+              if (autoScroll) {
+                setAutoScroll(false);
+                return;
+              }
+              if (showSettings) setShowSettings(false);
+              else setShowHud((v) => !v);
+            }}
+            className="mx-auto min-h-screen cursor-pointer pb-24 pt-14"
+            style={{
+              width:
+                activeWidth.key === 'full'
+                  ? `${Math.round(zoomScale * 100)}%`
+                  : `calc(${activeWidth.maxWidth} * ${zoomScale})`,
+              maxWidth: zoomScale <= 1 ? '100%' : 'none',
+            }}
           >
+            <div className="flex flex-col gap-0">
             {pages.map((url, idx) => (
               <ReaderImage
                 key={`${activeChapter?.url}-${idx}`}
@@ -1636,6 +1783,7 @@ export default function Reader({
             </div>
           </div>
         </main>
+        </div>
       )}
 
       {/* Barre inférieure flottante */}
