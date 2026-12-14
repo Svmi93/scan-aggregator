@@ -169,7 +169,7 @@ export default function SearchBar({
             href={`${sourceDomains.Japscan || 'https://www.japscan.foo'}/`}
             target="_blank"
             rel="noopener noreferrer"
-            className="ml-auto inline-flex items-center gap-1 rounded-full border border-zinc-700/80 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/60 hover:text-white"
+            className="inline-flex items-center gap-1 rounded-full border border-zinc-700/80 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/60 hover:text-white sm:ml-auto"
             title="Ouvrir Japscan (synchronisé automatiquement via Tampermonkey)"
           >
             Catalogue Japscan

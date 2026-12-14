@@ -442,31 +442,35 @@ export default function App() {
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <header className="sticky top-0 z-20 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
           <button
             type="button"
             onClick={() => setView('library')}
-            className="flex items-center gap-2 text-left"
+            aria-label="Accueil Scan Aggregator"
+            className="flex shrink-0 items-center gap-2 text-left"
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400">
               <BookMarked className="h-4 w-4" />
             </span>
-            <span className="text-base font-bold tracking-tight text-zinc-100">
+            <span className="hidden text-base font-bold tracking-tight text-zinc-100 sm:inline">
               Scan Aggregator
             </span>
           </button>
 
-          <nav aria-label="Navigation principale" className="flex items-center gap-1.5 text-sm">
+          <nav
+            aria-label="Navigation principale"
+            className="flex min-w-0 items-center gap-1 text-xs sm:gap-1.5 sm:text-sm"
+          >
             <button
               type="button"
               onClick={() => setView('library')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition sm:px-3 ${
                 view === 'library' || (view === 'detail' && detailOrigin === 'library')
                   ? 'bg-indigo-600 text-white'
                   : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
               }`}
             >
-              <LibraryIcon className="h-4 w-4" />
+              <LibraryIcon className="h-4 w-4 shrink-0" />
               <span>Bibliothèque</span>
               {totalUnreadSeries > 0 && (
                 <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[11px] font-bold text-zinc-950">
@@ -478,34 +482,36 @@ export default function App() {
             <button
               type="button"
               onClick={() => setView('search')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition sm:px-3 ${
                 view === 'search' || (view === 'detail' && detailOrigin === 'search')
                   ? 'bg-indigo-600 text-white'
                   : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
               }`}
             >
-              <Search className="h-4 w-4" />
+              <Search className="h-4 w-4 shrink-0" />
               <span>Recherche</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowMobileModal(true)}
-              title="Accéder depuis votre téléphone (Wi-Fi / Tailscale)"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white"
+              title="Synchro PC ↔ Mobile (Turso & Termux)"
+              aria-label="Synchro PC et Mobile"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white sm:px-2.5 sm:py-1.5"
             >
               <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">Mobile</span>
+              <span className="hidden md:inline">Mobile</span>
             </button>
 
             <button
               type="button"
               onClick={() => setShowDomainsModal(true)}
               title="Configurer les domaines des sources (ex. .tv → .org)"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+              aria-label="Configurer les domaines des sources"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white sm:px-2.5 sm:py-1.5"
             >
               <Globe className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Domaines</span>
+              <span className="hidden md:inline">Domaines</span>
             </button>
 
             {authState.authEnabled && (
@@ -514,7 +520,7 @@ export default function App() {
                 onClick={handleLogout}
                 title="Se déconnecter"
                 aria-label="Se déconnecter"
-                className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-zinc-400 transition hover:border-red-500/50 hover:text-red-300"
+                className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-zinc-400 transition hover:border-red-500/50 hover:text-red-300"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
