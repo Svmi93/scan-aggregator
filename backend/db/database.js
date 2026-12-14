@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,45 +11,170 @@ const LOCAL_DB_PATH = process.env.DB_PATH || path.join(__dirname, 'database.sqli
 const isTurso = Boolean(TURSO_URL);
 const isMemory = !isTurso && LOCAL_DB_PATH === ':memory:';
 
-function buildClientUrl() {
-  if (isTurso) return TURSO_URL;
-  if (isMemory) return ':memory:';
-  // pathToFileURL gère proprement Windows (lettre de lecteur + espaces dans le chemin)
-  return pathToFileURL(path.resolve(LOCAL_DB_PATH)).href;
+/**
+ * Driver HTTP pur JS pour Turso (Hrana v2 /v2/pipeline) :
+ * Zéro dépendance native — fonctionne sur Android Termux ARM64, Windows, Linux, Render.
+ */
+function createTursoHttpDriver(rawUrl, authToken) {
+  const httpOrigin = rawUrl.replace(/^libsql:\/\//i, 'https://').replace(/\/+$/, '');
+  const pipelineUrl = `${httpOrigin}/v2/pipeline`;
+
+  function encodeArg(val) {
+    if (val === null || val === undefined) return { type: 'null' };
+    if (typeof val === 'boolean') return { type: 'integer', value: val ? '1' : '0' };
+    if (typeof val === 'number') {
+      if (!Number.isFinite(val)) return { type: 'null' };
+      return Number.isInteger(val)
+        ? { type: 'integer', value: String(val) }
+        : { type: 'float', value: val };
+    }
+    return { type: 'text', value: String(val) };
+  }
+
+  function decodeCell(cell) {
+    if (!cell || cell.type === 'null') return null;
+    if (cell.type === 'integer' || cell.type === 'float') return Number(cell.value);
+    if (cell.type === 'text') return String(cell.value);
+    return cell.value ?? null;
+  }
+
+  async function runPipeline(statements) {
+    const requests = [
+      ...statements.map((stmt) => ({
+        type: 'execute',
+        stmt: {
+          sql: stmt.sql,
+          args: (stmt.args || []).map(encodeArg),
+        },
+      })),
+      { type: 'close' },
+    ];
+
+    const res = await fetch(pipelineUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: JSON.stringify({ requests }),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Erreur Turso HTTP ${res.status} : ${errText.slice(0, 200)}`);
+    }
+
+    const data = await res.json();
+    const results = Array.isArray(data?.results) ? data.results : [];
+
+    return statements.map((_stmt, idx) => {
+      const entry = results[idx];
+      if (!entry) return { rows: [], rowsAffected: 0 };
+      if (entry.type === 'error') {
+        throw new Error(entry.error?.message || 'Erreur SQL Turso');
+      }
+      const execRes = entry.response?.result || {};
+      const cols = (execRes.cols || []).map((c) => c.name);
+      const rows = (execRes.rows || []).map((rawRow) => {
+        const obj = {};
+        cols.forEach((colName, cIdx) => {
+          obj[colName] = decodeCell(rawRow[cIdx]);
+        });
+        return obj;
+      });
+      return {
+        rows,
+        rowsAffected: Number(execRes.affected_row_count) || 0,
+      };
+    });
+  }
+
+  return {
+    async execute(input) {
+      const stmt = typeof input === 'string' ? { sql: input, args: [] } : input;
+      const [res] = await runPipeline([stmt]);
+      return res;
+    },
+    async batch(statements) {
+      if (statements.length === 0) return [];
+      return runPipeline(statements);
+    },
+    close() {},
+  };
 }
 
-// Pour Turso (Cloud / Android Termux), on utilise @libsql/client/web (100 % pur JS, zéro binaire natif)
-const { createClient } = isTurso
-  ? await import('@libsql/client/web')
-  : await import('@libsql/client');
+/**
+ * Driver SQLite local basé sur node:sqlite (natif dans Node.js 22+, zéro paquet npm).
+ */
+async function createLocalSqliteDriver(dbPath) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const nativeDb = new DatabaseSync(dbPath);
 
-const db = createClient(
-  isTurso
-    ? { url: buildClientUrl(), authToken: TURSO_TOKEN || undefined }
-    : { url: buildClientUrl() }
-);
+  function executeSync(input) {
+    const stmtObj = typeof input === 'string' ? { sql: input, args: [] } : input;
+    const sql = stmtObj.sql.trim();
+    const args = (stmtObj.args || []).map((v) => (v === undefined ? null : v));
+
+    const upper = sql.toUpperCase();
+    const returnsRows = upper.startsWith('SELECT') || upper.startsWith('PRAGMA');
+    const prepared = nativeDb.prepare(sql);
+
+    if (returnsRows) {
+      const rows = prepared.all(...args).map((row) => {
+        const plain = {};
+        for (const [k, v] of Object.entries(row)) {
+          plain[k] = typeof v === 'bigint' ? Number(v) : v;
+        }
+        return plain;
+      });
+      return { rows, rowsAffected: 0 };
+    }
+
+    const info = prepared.run(...args);
+    return { rows: [], rowsAffected: Number(info?.changes) || 0 };
+  }
+
+  return {
+    async execute(input) {
+      return executeSync(input);
+    },
+    async batch(statements) {
+      if (statements.length === 0) return [];
+      nativeDb.exec('BEGIN');
+      try {
+        const results = statements.map((s) => executeSync(s));
+        nativeDb.exec('COMMIT');
+        return results;
+      } catch (err) {
+        try {
+          nativeDb.exec('ROLLBACK');
+        } catch {
+          // Ignore
+        }
+        throw err;
+      }
+    },
+    close() {
+      try {
+        nativeDb.close();
+      } catch {
+        // Ignore
+      }
+    },
+  };
+}
+
+const db = isTurso
+  ? createTursoHttpDriver(TURSO_URL, TURSO_TOKEN)
+  : await createLocalSqliteDriver(isMemory ? ':memory:' : path.resolve(LOCAL_DB_PATH));
 
 const VALID_STATUSES = new Set(['READING', 'PLAN_TO_READ', 'COMPLETED']);
 
 let initPromise = null;
 
-function toPlainRow(row) {
-  if (!row) return null;
-  const obj = {};
-  for (const [key, value] of Object.entries(row)) {
-    // Ignore les clés numériques d'index de @libsql/client
-    if (/^\d+$/.test(key)) continue;
-    obj[key] = typeof value === 'bigint' ? Number(value) : value;
-  }
-  return obj;
-}
-
-function toPlainRows(result) {
-  return (result?.rows || []).map(toPlainRow);
-}
-
 export function getDbMode() {
-  if (isTurso) return 'turso';
+  if (isTurso) return 'turso-http';
   if (isMemory) return 'memory';
   return 'local-sqlite';
 }
@@ -97,7 +222,7 @@ export async function initDatabase() {
 
     // Migration douce pour les bases existantes
     const pragmaRes = await db.execute('PRAGMA table_info(library)');
-    const existingColumns = new Set(toPlainRows(pragmaRes).map((col) => col.name));
+    const existingColumns = new Set((pragmaRes.rows || []).map((col) => col.name));
 
     const migrations = [
       ['latest_chapter_date', 'ALTER TABLE library ADD COLUMN latest_chapter_date TEXT'],
@@ -122,8 +247,7 @@ export async function getSetting(key) {
     sql: 'SELECT value FROM settings WHERE key = ?',
     args: [key],
   });
-  const row = toPlainRow(res.rows[0]);
-  return row ? row.value : null;
+  return res.rows[0] ? res.rows[0].value : null;
 }
 
 export async function setSetting(key, value) {
@@ -143,7 +267,7 @@ export async function setSetting(key, value) {
 export async function getAllLibrary() {
   await initDatabase();
   const res = await db.execute('SELECT * FROM library ORDER BY updated_at DESC, id DESC');
-  return toPlainRows(res);
+  return res.rows;
 }
 
 export async function getLibraryById(id) {
@@ -152,7 +276,7 @@ export async function getLibraryById(id) {
     sql: 'SELECT * FROM library WHERE id = ?',
     args: [id],
   });
-  return toPlainRow(res.rows[0]);
+  return res.rows[0] || null;
 }
 
 export async function getLibraryByUrl(mangaUrl) {
@@ -161,7 +285,7 @@ export async function getLibraryByUrl(mangaUrl) {
     sql: 'SELECT * FROM library WHERE manga_url = ?',
     args: [mangaUrl],
   });
-  return toPlainRow(res.rows[0]);
+  return res.rows[0] || null;
 }
 
 export async function getReadingItems() {
@@ -169,7 +293,7 @@ export async function getReadingItems() {
   const res = await db.execute(
     "SELECT * FROM library WHERE status = 'READING' ORDER BY updated_at DESC"
   );
-  return toPlainRows(res);
+  return res.rows;
 }
 
 export async function upsertLibraryItem({
@@ -451,7 +575,7 @@ export async function importLibraryItems(items) {
   }
 
   if (statements.length > 0) {
-    await db.batch(statements, 'write');
+    await db.batch(statements);
   }
 
   return { imported: statements.length, skipped };
@@ -484,7 +608,7 @@ export async function migrateSourceUrls(sourceName, newBaseUrl) {
     args: [sourceName],
   });
 
-  const rows = toPlainRows(res);
+  const rows = res.rows;
   const statements = [];
 
   for (const row of rows) {
@@ -518,7 +642,7 @@ export async function migrateSourceUrls(sourceName, newBaseUrl) {
   }
 
   if (statements.length > 0) {
-    await db.batch(statements, 'write');
+    await db.batch(statements);
   }
 
   return statements.length;
@@ -534,11 +658,7 @@ export async function deleteLibraryItem(id) {
 }
 
 export function closeDatabase() {
-  try {
-    db.close();
-  } catch {
-    // Ignore si déjà fermée
-  }
+  db.close();
 }
 
 export default db;

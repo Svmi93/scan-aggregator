@@ -1,0 +1,18 @@
+{
+  "name": "Scan Aggregator — Lecteur Personnel",
+  "short_name": "Scan Reader",
+  "description": "Agrégateur et lecteur de scans personnel synchronisé entre PC et mobile.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

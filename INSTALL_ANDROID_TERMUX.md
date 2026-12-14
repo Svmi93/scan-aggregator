@@ -25,7 +25,7 @@ Cette méthode fait tourner le serveur **directement sur ton téléphone Android
    cd scan-aggregator
    ```
    *(Si ton dépôt est privé, GitHub te demandera ton pseudo + un Personal Access Token comme mot de passe.)*
-2. Installe les dépendances et compile le frontend :
+2. Installe les 4 dépendances 100 % JavaScript du serveur (prend ~3 secondes, zéro compilation native) :
    ```bash
    npm run android:setup
    ```
