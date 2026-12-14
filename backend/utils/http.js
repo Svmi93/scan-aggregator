@@ -21,7 +21,7 @@ export const DEFAULT_USER_AGENT =
 export const httpClient = axios.create({
   httpAgent,
   httpsAgent,
-  timeout: 8000,
+  timeout: 12_000,
   maxRedirects: 5,
   headers: {
     'User-Agent': DEFAULT_USER_AGENT,

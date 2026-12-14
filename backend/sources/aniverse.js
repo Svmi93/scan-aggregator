@@ -38,7 +38,7 @@ export const aniverseSource = {
     const items = Array.isArray(data?.data) ? data.data : Array.isArray(data?.items) ? data.items : [];
     const candidates = items
       .filter((item) => item?.slug && (item.title || item.titleEnglish || item.titleRomaji))
-      .slice(0, 6);
+      .slice(0, 4);
 
     const results = [];
 

@@ -69,7 +69,7 @@ export default function SearchBar({
           Recherche & Comparateur de sources
         </h2>
         <p className="mt-0.5 text-sm text-zinc-400">
-          Interroge Aniverse, Anime-Sama, MangasKaï et SushiScan en parallèle et recommande la source la plus complète.
+          Interroge Aniverse, Anime-Sama, MangasKaï, SushiScan et MangaDex (VF) en parallèle et recommande la source la plus complète.
         </p>
       </div>
 
@@ -81,7 +81,7 @@ export default function SearchBar({
             className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-500"
           />
           <input
-            type="search"
+            type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Ex : Solo Leveling, One Piece, Blue Lock, Chainsaw Man..."
@@ -152,7 +152,9 @@ export default function SearchBar({
                   ({st.count} · {st.durationMs} ms)
                 </span>
               ) : (
-                <span className="text-amber-400">indisponible</span>
+                <span className="text-amber-400" title={st.error || 'Indisponible'}>
+                  {st.error || 'indisponible'}
+                </span>
               )}
             </span>
           ))}

@@ -126,7 +126,7 @@ export const sushiscanSource = {
         const sb = lb === lowerQuery ? 2 : lb.startsWith(lowerQuery) ? 1 : 0;
         return sb - sa;
       })
-      .slice(0, 6);
+      .slice(0, 4);
 
     const enriched = [];
     await runWithConcurrency(candidates, 3, async (item) => {

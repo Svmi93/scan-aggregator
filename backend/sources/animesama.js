@@ -201,7 +201,7 @@ export const animesamaSource = {
       candidates.push({ title, url: cleanUrl, cover });
     });
 
-    const topCandidates = candidates.slice(0, 6);
+    const topCandidates = candidates.slice(0, 4);
     const enriched = [];
 
     await runWithConcurrency(topCandidates, 3, async (item) => {

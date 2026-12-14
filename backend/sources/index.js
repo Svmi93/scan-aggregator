@@ -2,12 +2,19 @@ import aniverseSource from './aniverse.js';
 import animesamaSource from './animesama.js';
 import mangaskaiSource from './mangaskai.js';
 import sushiscanSource from './sushiscan.js';
+import mangadexSource from './mangadex.js';
 import { searchCache, chaptersCache, pagesCache } from '../utils/cache.js';
 import { formatCoverageLabel } from '../utils/chapters.js';
 
-export const sources = [aniverseSource, animesamaSource, mangaskaiSource, sushiscanSource];
+export const sources = [
+  aniverseSource,
+  animesamaSource,
+  mangaskaiSource,
+  sushiscanSource,
+  mangadexSource,
+];
 
-const SOURCE_TIMEOUT_MS = 8000;
+const SOURCE_TIMEOUT_MS = 15_000;
 
 export function listSources() {
   return sources.map((s) => ({
@@ -115,11 +122,19 @@ export async function searchAllSources(query) {
         }
       }
     } else {
+      const err = outcome.reason;
+      const status = err?.response?.status;
+      const shortError = status
+        ? `HTTP ${status}`
+        : /timeout/i.test(err?.message || err?.code || '')
+          ? 'Timeout'
+          : err?.code || err?.message || 'Indisponible';
+
       sourceStatus.push({
         source: source.name,
         ok: false,
         count: 0,
-        error: outcome.reason?.message || 'Erreur inconnue',
+        error: shortError,
       });
     }
   });

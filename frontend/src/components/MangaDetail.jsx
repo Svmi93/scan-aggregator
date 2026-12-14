@@ -55,6 +55,7 @@ const SOURCE_REFERERS = {
   'Anime-Sama': 'https://anime-sama.tv/',
   MangasKaï: 'https://mangaskai.com/',
   SushiScan: 'https://sushiscan.net/',
+  'MangaDex (VF)': 'https://mangadex.org/',
 };
 
 function formatChapterDate(isoString) {
