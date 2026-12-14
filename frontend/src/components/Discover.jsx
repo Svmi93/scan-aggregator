@@ -276,7 +276,7 @@ export default function Discover({ libraryItems = [], onCompareTitle }) {
                         alt={`Couverture de ${item.title}`}
                         loading={idx < 4 ? 'eager' : 'lazy'}
                         decoding="async"
-                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                        className="img-fade-in h-full w-full object-cover transition duration-300 group-hover:scale-105"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-zinc-600">

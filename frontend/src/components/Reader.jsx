@@ -64,6 +64,7 @@ function ReaderImage({
 }) {
   const [retryCount, setRetryCount] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   const isFocalPage = pageIndex === priorityCenterIndex;
   const isPriorityWindow =
@@ -101,9 +102,12 @@ function ReaderImage({
         alt={`Planche ${pageIndex + 1}`}
         fetchPriority="high"
         decoding="sync"
+        onLoad={() => setLoaded(true)}
         onError={() => setFailed(true)}
         style={{ filter: imgFilter }}
-        className="block max-h-[calc(100vh-118px)] w-auto max-w-full select-none object-contain"
+        className={`block max-h-[calc(100vh-118px)] w-auto max-w-full select-none object-contain transition-opacity duration-200 ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        }`}
       />
     );
   }
@@ -140,9 +144,12 @@ function ReaderImage({
           fetchPriority={isFocalPage ? 'high' : undefined}
           loading={isPriorityWindow ? undefined : 'lazy'}
           decoding={isPriorityWindow ? 'sync' : 'async'}
+          onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
           style={{ filter: imgFilter }}
-          className="block h-auto w-full select-none"
+          className={`block h-auto w-full select-none transition-opacity duration-200 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
         />
       )}
     </div>
@@ -902,7 +909,20 @@ export default function Reader({
   }, [isPagedMode, pages.length, currentPage, readingMode, mangaRtl]);
 
   return (
-    <div className="min-h-screen bg-black text-zinc-100">
+    <div className="keep-dark min-h-screen bg-black text-zinc-100">
+      {/* Fil de progression 2px permanent tout en haut (visible même barres masquées) */}
+      {pages.length > 0 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px] bg-white/5"
+        >
+          <div
+            className="h-full bg-indigo-500 shadow-[0_0_8px_var(--color-indigo-500)] transition-[width] duration-150 ease-out"
+            style={{ width: `${Math.min(100, Math.max(0, scrollPercent))}%` }}
+          />
+        </div>
+      )}
+
       {/* Barre supérieure flottante */}
       <header
         className={`fixed inset-x-0 top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/92 backdrop-blur transition-transform duration-200 ${

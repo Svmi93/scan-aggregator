@@ -35,6 +35,7 @@ import {
   deleteOfflineByManga,
   formatBytes,
 } from '../utils/offlineCache.js';
+import { extractDominantColor } from '../utils/dominantColor.js';
 
 const STATUS_LABELS = {
   READING: 'En cours',
@@ -176,6 +177,7 @@ export default function MangaDetail({
   const [downloadingUrl, setDownloadingUrl] = useState(null);
   const [downloadProgress, setDownloadProgress] = useState(null); // { label, done, total }
   const [offlineError, setOfflineError] = useState(null);
+  const [ambientColor, setAmbientColor] = useState(null);
   const [metadata, setMetadata] = useState(() =>
     manga.publication_status
       ? {
@@ -679,6 +681,19 @@ export default function MangaDetail({
     .filter((t) => !currentTags.some((ct) => ct.toLowerCase() === t.toLowerCase()))
     .slice(0, 6);
 
+  // Couleur d'ambiance dynamique extraite de la couverture
+  useEffect(() => {
+    let cancelled = false;
+    setAmbientColor(null);
+    if (!coverSrc) return;
+    extractDominantColor(coverSrc).then((col) => {
+      if (!cancelled && col) setAmbientColor(col);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [coverSrc]);
+
   return (
     <div className="space-y-6">
       {/* Barre retour */}
@@ -703,38 +718,64 @@ export default function MangaDetail({
         </button>
       </div>
 
-      {/* Carte d'en-tête enrichie avec bannière panoramique */}
-      <section className="relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/60">
+      {/* Carte d'en-tête enrichie avec bannière panoramique + couleur d'ambiance dynamique */}
+      <section
+        className="relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/60 transition-colors duration-500"
+        style={
+          ambientColor
+            ? {
+                borderColor: `rgba(${ambientColor.rgb}, 0.38)`,
+                boxShadow: `0 18px 50px -24px rgba(${ambientColor.rgb}, 0.45)`,
+              }
+            : undefined
+        }
+      >
         {/* Bannière AniList ou fond flouté de la couverture */}
-        <div className="relative h-32 w-full overflow-hidden bg-zinc-950 sm:h-44">
+        <div className="keep-dark relative h-32 w-full overflow-hidden bg-zinc-950 sm:h-44">
           {metadata?.bannerImage ? (
             <img
               src={metadata.bannerImage}
               alt=""
               aria-hidden="true"
-              className="h-full w-full object-cover opacity-55"
+              className="img-fade-in h-full w-full object-cover opacity-55"
             />
           ) : coverSrc ? (
             <img
               src={coverSrc}
               alt=""
               aria-hidden="true"
-              className="h-full w-full scale-110 object-cover opacity-30 blur-2xl"
+              className="img-fade-in h-full w-full scale-110 object-cover opacity-35 blur-2xl"
             />
           ) : (
             <div className="h-full w-full bg-gradient-to-br from-indigo-950/60 via-zinc-900 to-zinc-950" />
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/60 to-transparent" />
+          {ambientColor && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+              style={{
+                background: `radial-gradient(ellipse at 22% 20%, rgba(${ambientColor.rgb}, 0.42), transparent 68%)`,
+              }}
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/55 to-transparent" />
         </div>
 
         <div className="relative -mt-16 flex flex-col gap-5 px-4 pb-5 sm:-mt-20 sm:flex-row sm:px-6 sm:pb-6">
-          <div className="h-52 w-36 shrink-0 self-center overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-800 shadow-2xl sm:self-start">
+          <div
+            className="h-52 w-36 shrink-0 self-center overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-800 shadow-2xl sm:self-start"
+            style={
+              ambientColor
+                ? { boxShadow: `0 16px 36px -10px rgba(${ambientColor.rgb}, 0.55)` }
+                : undefined
+            }
+          >
             {coverSrc ? (
               <img
                 src={coverSrc}
                 alt={`Couverture de ${manga.title}`}
                 fetchPriority="high"
-                className="h-full w-full object-cover"
+                className="img-fade-in h-full w-full object-cover"
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center text-zinc-600">

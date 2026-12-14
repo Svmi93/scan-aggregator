@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   BookMarked,
   Compass,
   Globe,
@@ -20,6 +21,8 @@ import DomainsModal from './components/DomainsModal.jsx';
 import MobileModal from './components/MobileModal.jsx';
 import ThemeModal from './components/ThemeModal.jsx';
 import HistoryModal from './components/HistoryModal.jsx';
+import StatsModal from './components/StatsModal.jsx';
+import CommandPalette from './components/CommandPalette.jsx';
 import LoginScreen from './components/LoginScreen.jsx';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,6 +44,8 @@ export default function App() {
   const [showMobileModal, setShowMobileModal] = useState(false);
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showStatsModal, setShowStatsModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [accentTheme, setAccentTheme] = useState(() => {
     try {
       return localStorage.getItem('scan-theme-accent') || 'indigo';
@@ -48,11 +53,13 @@ export default function App() {
       return 'indigo';
     }
   });
-  const [oledMode, setOledMode] = useState(() => {
+  const [surfaceMode, setSurfaceMode] = useState(() => {
     try {
-      return localStorage.getItem('scan-theme-oled') === 'true';
+      const saved = localStorage.getItem('scan-theme-surface');
+      if (saved === 'dark' || saved === 'oled' || saved === 'paper') return saved;
+      return localStorage.getItem('scan-theme-oled') === 'true' ? 'oled' : 'dark';
     } catch {
-      return false;
+      return 'dark';
     }
   });
   const [sourceDomains, setSourceDomains] = useState({});
@@ -77,18 +84,48 @@ export default function App() {
     } else {
       delete root.dataset.accent;
     }
-    if (oledMode) {
+
+    if (surfaceMode && surfaceMode !== 'dark') {
+      root.dataset.surface = surfaceMode;
+    } else {
+      delete root.dataset.surface;
+    }
+    if (surfaceMode === 'oled') {
       root.dataset.oled = 'true';
     } else {
       delete root.dataset.oled;
     }
+
+    // Met à jour la couleur de la barre d'état Android / navigateur
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute(
+        'content',
+        surfaceMode === 'oled' ? '#000000' : surfaceMode === 'paper' ? '#f6f3ec' : '#09090b'
+      );
+    }
+
     try {
       localStorage.setItem('scan-theme-accent', accentTheme || 'indigo');
-      localStorage.setItem('scan-theme-oled', String(Boolean(oledMode)));
+      localStorage.setItem('scan-theme-surface', surfaceMode || 'dark');
+      localStorage.setItem('scan-theme-oled', String(surfaceMode === 'oled'));
     } catch {
       // Ignore
     }
-  }, [accentTheme, oledMode]);
+  }, [accentTheme, surfaceMode]);
+
+  // Raccourci clavier global Ctrl+K / Cmd+K pour la palette rapide
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (view === 'reader') return;
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view]);
 
   const loadLibrary = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoadingLibrary(true);
@@ -566,8 +603,9 @@ export default function App() {
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400">
               <BookMarked className="h-4 w-4" />
             </span>
-            <span className="text-sm font-bold tracking-tight text-zinc-100 sm:text-base">
-              Scan Aggregator
+            <span className="truncate text-sm font-bold tracking-tight text-zinc-100 sm:text-base">
+              <span className="sm:hidden">Scans</span>
+              <span className="hidden sm:inline">Scan Aggregator</span>
             </span>
           </button>
 
@@ -625,10 +663,34 @@ export default function App() {
             {/* Boutons utilitaires (toujours compacts sur mobile) */}
             <button
               type="button"
+              onClick={() => setShowCommandPalette(true)}
+              title="Palette rapide (Ctrl+K)"
+              aria-label="Ouvrir la palette rapide"
+              className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs font-medium text-zinc-400 transition hover:border-indigo-500/50 hover:text-zinc-100 md:inline-flex"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <kbd className="rounded bg-zinc-800 px-1 py-0.2 font-sans text-[10px] text-zinc-300">
+                Ctrl K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowStatsModal(true)}
+              title="Statistiques de lecture"
+              aria-label="Statistiques de lecture"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-zinc-100 sm:p-2 xl:px-2.5 xl:py-1.5"
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="hidden xl:inline">Stats</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowHistoryModal(true)}
               title="Historique de lecture"
               aria-label="Historique de lecture"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-white xl:px-2.5 xl:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-zinc-100 sm:p-2 xl:px-2.5 xl:py-1.5"
             >
               <History className="h-3.5 w-3.5 text-zinc-300" />
               <span className="hidden xl:inline">Historique</span>
@@ -637,9 +699,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowThemeModal(true)}
-              title="Thème & Mode OLED"
+              title="Thème & Mode OLED / Papier"
               aria-label="Apparence et thème"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-white xl:px-2.5 xl:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-zinc-100 sm:p-2 xl:px-2.5 xl:py-1.5"
             >
               <Palette className="h-3.5 w-3.5 text-indigo-400" />
               <span className="hidden xl:inline">Thème</span>
@@ -650,7 +712,7 @@ export default function App() {
               onClick={() => setShowMobileModal(true)}
               title="Synchro PC ↔ Mobile (Turso & Termux)"
               aria-label="Synchro PC et Mobile"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white xl:px-2.5 xl:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-zinc-100 sm:p-2 xl:px-2.5 xl:py-1.5"
             >
               <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
               <span className="hidden xl:inline">Mobile</span>
@@ -661,7 +723,7 @@ export default function App() {
               onClick={() => setShowDomainsModal(true)}
               title="Configurer les domaines des sources (ex. .tv → .org)"
               aria-label="Configurer les domaines des sources"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white xl:px-2.5 xl:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100 sm:p-2 xl:px-2.5 xl:py-1.5"
             >
               <Globe className="h-3.5 w-3.5" />
               <span className="hidden xl:inline">Domaines</span>
@@ -673,66 +735,16 @@ export default function App() {
                 onClick={handleLogout}
                 title="Se déconnecter"
                 aria-label="Se déconnecter"
-                className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-zinc-400 transition hover:border-red-500/50 hover:text-red-300"
+                className="inline-flex shrink-0 items-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-zinc-400 transition hover:border-red-500/50 hover:text-red-300 sm:p-2"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
             )}
           </nav>
         </div>
-
-        {/* Barre d'onglets mobile (3 colonnes égales, zéro débordement horizontal) */}
-        <nav
-          aria-label="Navigation mobile"
-          className="grid grid-cols-3 gap-1 border-t border-zinc-800/70 px-2 py-1.5 sm:hidden"
-        >
-          <button
-            type="button"
-            onClick={() => setView('library')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
-              view === 'library' || (view === 'detail' && detailOrigin === 'library')
-                ? 'bg-indigo-600 text-white'
-                : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-            }`}
-          >
-            <LibraryIcon className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Biblio</span>
-            {totalUnreadSeries > 0 && (
-              <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[10px] font-bold text-zinc-950">
-                {totalUnreadSeries}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setView('discover')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
-              view === 'discover'
-                ? 'bg-indigo-600 text-white'
-                : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-            }`}
-          >
-            <Compass className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Découvrir</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setView('search')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
-              view === 'search' || (view === 'detail' && detailOrigin === 'search')
-                ? 'bg-indigo-600 text-white'
-                : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-            }`}
-          >
-            <Search className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Recherche</span>
-          </button>
-        </nav>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6">
+      <main className="mx-auto max-w-6xl px-4 pb-24 pt-5 sm:py-6">
         {bannerError && (
           <div
             role="alert"
@@ -810,6 +822,56 @@ export default function App() {
         )}
       </main>
 
+      {/* Barre de navigation mobile en bas (façon appli native) */}
+      <nav
+        aria-label="Navigation mobile"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-zinc-800/90 bg-zinc-950/95 px-2 pb-[calc(0.45rem+env(safe-area-inset-bottom))] pt-1.5 backdrop-blur sm:hidden"
+      >
+        <button
+          type="button"
+          onClick={() => setView('library')}
+          className={`relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition ${
+            view === 'library' || (view === 'detail' && detailOrigin === 'library')
+              ? 'text-indigo-400'
+              : 'text-zinc-500 hover:text-zinc-200'
+          }`}
+        >
+          <span className="relative">
+            <LibraryIcon className="h-5 w-5" />
+            {totalUnreadSeries > 0 && (
+              <span className="absolute -right-2.5 -top-1 rounded-full bg-emerald-500 px-1 text-[9px] font-bold leading-tight text-zinc-950">
+                {totalUnreadSeries}
+              </span>
+            )}
+          </span>
+          <span>Biblio</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setView('discover')}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition ${
+            view === 'discover' ? 'text-indigo-400' : 'text-zinc-500 hover:text-zinc-200'
+          }`}
+        >
+          <Compass className="h-5 w-5" />
+          <span>Découvrir</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setView('search')}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition ${
+            view === 'search' || (view === 'detail' && detailOrigin === 'search')
+              ? 'text-indigo-400'
+              : 'text-zinc-500 hover:text-zinc-200'
+          }`}
+        >
+          <Search className="h-5 w-5" />
+          <span>Recherche</span>
+        </button>
+      </nav>
+
       <DomainsModal
         open={showDomainsModal}
         onClose={() => setShowDomainsModal(false)}
@@ -824,9 +886,9 @@ export default function App() {
       <ThemeModal
         open={showThemeModal}
         accent={accentTheme}
-        oled={oledMode}
+        surface={surfaceMode}
         onChangeAccent={setAccentTheme}
-        onToggleOled={setOledMode}
+        onChangeSurface={setSurfaceMode}
         onClose={() => setShowThemeModal(false)}
       />
 
@@ -835,6 +897,32 @@ export default function App() {
         sourceDomains={sourceDomains}
         onClose={() => setShowHistoryModal(false)}
         onOpenEntry={handleOpenHistoryEntry}
+      />
+
+      <StatsModal
+        open={showStatsModal}
+        items={libraryItems}
+        onClose={() => setShowStatsModal(false)}
+        onOpenManga={handleOpenDetailFromLibrary}
+      />
+
+      <CommandPalette
+        open={showCommandPalette}
+        libraryItems={libraryItems}
+        surface={surfaceMode}
+        onClose={() => setShowCommandPalette(false)}
+        onNavigate={setView}
+        onOpenManga={handleOpenDetailFromLibrary}
+        onReadManga={(m) => handleOpenReaderFromLibrary(m, 'resume')}
+        onSearchSources={handleCompareFromDiscover}
+        onChangeSurface={setSurfaceMode}
+        onOpenModal={(modal) => {
+          if (modal === 'stats') setShowStatsModal(true);
+          else if (modal === 'history') setShowHistoryModal(true);
+          else if (modal === 'theme') setShowThemeModal(true);
+          else if (modal === 'mobile') setShowMobileModal(true);
+          else if (modal === 'domains') setShowDomainsModal(true);
+        }}
       />
     </div>
   );

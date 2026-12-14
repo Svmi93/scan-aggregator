@@ -1,4 +1,4 @@
-import { Palette, Moon, Check, X } from 'lucide-react';
+import { Palette, Moon, Sun, Sparkles, Check, X } from 'lucide-react';
 
 export const ACCENT_THEMES = [
   { key: 'indigo', label: 'Indigo', swatch: '#4f46e5' },
@@ -8,12 +8,39 @@ export const ACCENT_THEMES = [
   { key: 'violet', label: 'Violet', swatch: '#7c3aed' },
 ];
 
+export const SURFACE_MODES = [
+  {
+    key: 'dark',
+    label: 'Sombre',
+    desc: 'Confort classique',
+    icon: Moon,
+    previewBg: '#09090b',
+    previewBorder: '#27272a',
+  },
+  {
+    key: 'oled',
+    label: 'Noir OLED',
+    desc: '#000000 AMOLED',
+    icon: Sparkles,
+    previewBg: '#000000',
+    previewBorder: '#18181b',
+  },
+  {
+    key: 'paper',
+    label: 'Papier',
+    desc: 'Clair / plein soleil',
+    icon: Sun,
+    previewBg: '#f6f3ec',
+    previewBorder: '#d1c9ba',
+  },
+];
+
 export default function ThemeModal({
   open,
   accent,
-  oled,
+  surface = 'dark',
   onChangeAccent,
-  onToggleOled,
+  onChangeSurface,
   onClose,
 }) {
   if (!open) return null;
@@ -35,7 +62,9 @@ export default function ThemeModal({
               <h2 id="theme-modal-title" className="text-sm font-bold text-zinc-100">
                 Apparence & Thème
               </h2>
-              <p className="text-xs text-zinc-400">Personnalise les couleurs et le fond OLED.</p>
+              <p className="text-xs text-zinc-400">
+                Personnalise la couleur principale et le mode d’affichage.
+              </p>
             </div>
           </div>
 
@@ -43,13 +72,52 @@ export default function ThemeModal({
             type="button"
             onClick={onClose}
             aria-label="Fermer"
-            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-5 p-5">
+          {/* Surface (Sombre / Noir OLED / Papier) */}
+          <div className="space-y-2.5">
+            <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              Mode d’affichage
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {SURFACE_MODES.map((m) => {
+                const Icon = m.icon;
+                const active = surface === m.key;
+                return (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => onChangeSurface(m.key)}
+                    className={`flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition ${
+                      active
+                        ? 'border-indigo-500 bg-indigo-950/40 ring-1 ring-indigo-500/40'
+                        : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <span
+                        className="h-5 w-5 rounded-full border"
+                        style={{ backgroundColor: m.previewBg, borderColor: m.previewBorder }}
+                      />
+                      <Icon
+                        className={`h-3.5 w-3.5 ${active ? 'text-indigo-400' : 'text-zinc-500'}`}
+                      />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-zinc-100">{m.label}</p>
+                      <p className="text-[10px] text-zinc-400">{m.desc}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Couleur d'accentuation */}
           <div className="space-y-2.5">
             <span className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
@@ -65,13 +133,13 @@ export default function ThemeModal({
                     onClick={() => onChangeAccent(t.key)}
                     className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium transition ${
                       active
-                        ? 'border-indigo-500 bg-indigo-950/40 text-white'
+                        ? 'border-indigo-500 bg-indigo-950/40 text-zinc-100'
                         : 'border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700'
                     }`}
                   >
                     <span className="flex items-center gap-2">
                       <span
-                        className="h-3.5 w-3.5 rounded-full ring-2 ring-white/15"
+                        className="h-3.5 w-3.5 rounded-full ring-2 ring-black/15"
                         style={{ backgroundColor: t.swatch }}
                       />
                       {t.label}
@@ -81,35 +149,6 @@ export default function ThemeModal({
                 );
               })}
             </div>
-          </div>
-
-          {/* Mode Noir pur OLED */}
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/50 px-3.5 py-3">
-            <div className="flex items-center gap-2.5">
-              <Moon className="h-4 w-4 shrink-0 text-indigo-400" />
-              <div>
-                <p className="text-xs font-semibold text-zinc-100">Mode Noir pur OLED</p>
-                <p className="text-[11px] text-zinc-400">
-                  Fond #000000 ultra contrasté (top sur Android AMOLED).
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={oled}
-              onClick={() => onToggleOled(!oled)}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
-                oled ? 'bg-indigo-600' : 'bg-zinc-700'
-              }`}
-            >
-              <span
-                className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
-                  oled ? 'translate-x-6' : 'translate-x-1'
-                }`}
-              />
-            </button>
           </div>
 
           <div className="flex justify-end">

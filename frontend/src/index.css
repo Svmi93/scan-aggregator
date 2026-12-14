@@ -14,7 +14,8 @@
 
   body {
     background-color: var(--color-zinc-950);
-    color: #f4f4f5;
+    color: var(--color-zinc-100);
+    transition: background-color 180ms ease, color 180ms ease;
   }
 }
 
@@ -56,10 +57,96 @@ html[data-accent="violet"] {
 }
 
 /* Mode Noir pur OLED (idéal sur écran AMOLED Android) */
+html[data-surface="oled"],
 html[data-oled="true"] {
   --color-zinc-950: #000000;
   --color-zinc-900: #09090b;
   --color-zinc-800: #18181b;
+}
+
+/* Mode Clair « Papier » (lecture en plein soleil, contraste doux et chaleureux) */
+html[data-surface="paper"] {
+  color-scheme: light;
+  --color-zinc-950: #f6f3ec;
+  --color-zinc-900: #ffffff;
+  --color-zinc-800: #e7e1d5;
+  --color-zinc-700: #d1c9ba;
+  --color-zinc-600: #8c8476;
+  --color-zinc-500: #6f685c;
+  --color-zinc-400: #554f45;
+  --color-zinc-300: #3a362f;
+  --color-zinc-200: #25221d;
+  --color-zinc-100: #161411;
+  --color-indigo-200: #3730a3;
+  --color-indigo-300: #4338ca;
+  --color-indigo-400: #4f46e5;
+  --color-indigo-950: #eef2ff;
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-emerald-950: #ecfdf5;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-950: #fffbeb;
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-950: #fef2f2;
+  --color-cyan-300: #0e7490;
+  --color-cyan-950: #ecfeff;
+  --color-sky-300: #0369a1;
+}
+
+html[data-surface="paper"][data-accent="emerald"] {
+  --color-indigo-200: #065f46;
+  --color-indigo-300: #047857;
+  --color-indigo-400: #059669;
+  --color-indigo-950: #ecfdf5;
+}
+
+html[data-surface="paper"][data-accent="crimson"] {
+  --color-indigo-200: #9f1239;
+  --color-indigo-300: #be123c;
+  --color-indigo-400: #e11d48;
+  --color-indigo-950: #fff1f2;
+}
+
+html[data-surface="paper"][data-accent="amber"] {
+  --color-indigo-200: #92400e;
+  --color-indigo-300: #b45309;
+  --color-indigo-400: #d97706;
+  --color-indigo-950: #fffbeb;
+}
+
+html[data-surface="paper"][data-accent="violet"] {
+  --color-indigo-200: #5b21b6;
+  --color-indigo-300: #6d28d9;
+  --color-indigo-400: #7c3aed;
+  --color-indigo-950: #f5f3ff;
+}
+
+/* Préserve le contraste sombre sur les zones photo / lecteur même en mode Papier */
+html[data-surface="paper"] .keep-dark {
+  --color-zinc-950: #09090b;
+  --color-zinc-900: #18181b;
+  --color-zinc-800: #27272a;
+  --color-zinc-700: #3f3f46;
+  --color-zinc-600: #52525b;
+  --color-zinc-500: #71717a;
+  --color-zinc-400: #a1a1aa;
+  --color-zinc-300: #d4d4d8;
+  --color-zinc-200: #e4e4e7;
+  --color-zinc-100: #f4f4f5;
+  --color-indigo-200: #c7d2fe;
+  --color-indigo-300: #a5b4fc;
+  --color-indigo-400: #818cf8;
+  --color-indigo-950: #1e1b4b;
+  --color-emerald-300: #6ee7b7;
+  --color-emerald-400: #34d399;
+  --color-emerald-950: #022c22;
+  --color-amber-200: #fde68a;
+  --color-amber-300: #fcd34d;
+  --color-red-200: #fecaca;
+  --color-red-950: #450a0a;
 }
 
 /* Optimisation fluidité 60 FPS appliquée uniquement aux planches sous la ligne de flottaison */
@@ -68,7 +155,30 @@ html[data-oled="true"] {
   contain-intrinsic-size: auto none auto 1200px;
 }
 
-/* Scrollbar discrète adaptée au mode sombre */
+/* Apparition douce des couvertures & planches */
+@keyframes imgReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.img-fade-in {
+  animation: imgReveal 220ms ease-out;
+}
+
+/* Carrousel horizontal propre sans barre de défilement visible */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Scrollbar discrète adaptée au thème actif */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -79,10 +189,10 @@ html[data-oled="true"] {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #27272a;
+  background: var(--color-zinc-700);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3f3f46;
+  background: var(--color-zinc-600);
 }

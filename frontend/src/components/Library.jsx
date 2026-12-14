@@ -202,6 +202,26 @@ export default function Library({
     };
   }, [items]);
 
+  // Séries avec chapitres non lus pour le carrousel horizontal "À rattraper"
+  const unreadCarouselItems = useMemo(() => {
+    return items
+      .filter((i) => {
+        if (i.status === 'COMPLETED') return false;
+        const latest = Number(i.latest_available_chapter) || 0;
+        const lastRead = Number(i.last_read_chapter) || 0;
+        return latest > lastRead;
+      })
+      .sort((a, b) => {
+        const ta = a.latest_chapter_date ? Date.parse(a.latest_chapter_date) : 0;
+        const tb = b.latest_chapter_date ? Date.parse(b.latest_chapter_date) : 0;
+        if (tb !== ta) return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+        const ua = (Number(a.latest_available_chapter) || 0) - (Number(a.last_read_chapter) || 0);
+        const ub = (Number(b.latest_available_chapter) || 0) - (Number(b.last_read_chapter) || 0);
+        return ub - ua;
+      })
+      .slice(0, 12);
+  }, [items]);
+
   // Dernière série active pour le bandeau Hero "Reprendre ta lecture"
   const heroItem = useMemo(() => {
     if (items.length === 0) return null;
@@ -370,7 +390,7 @@ export default function Library({
       {!loading && heroItem && !searchQuery && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Hero Card */}
-          <section className="relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/70 p-4 sm:p-5 lg:col-span-8">
+          <section className="keep-dark relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/70 p-4 sm:p-5 lg:col-span-8">
             {heroCover && (
               <img
                 src={heroCover}
@@ -510,6 +530,81 @@ export default function Library({
             </div>
           </section>
         </div>
+      )}
+
+      {/* 1b. Carrousel horizontal "À rattraper" (style Netflix) */}
+      {!loading && unreadCarouselItems.length > 0 && !searchQuery && (
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="inline-flex items-center gap-1.5 text-sm font-bold tracking-tight text-zinc-100">
+              <Sparkles className="h-4 w-4 text-emerald-400" />
+              À rattraper ({unreadCarouselItems.length})
+            </h2>
+            <span className="text-[11px] text-zinc-500">Glisse pour parcourir →</span>
+          </div>
+
+          <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1">
+            {unreadCarouselItems.map((item) => {
+              const coverSrc = getCoverSrc(item, sourceDomains);
+              const meta = getResumeMeta(item);
+              const isExternal = String(item.preferred_source).toLowerCase() === 'japscan';
+
+              return (
+                <article
+                  key={`catchup-${item.id}`}
+                  className="keep-dark group relative w-32 shrink-0 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900 shadow-sm transition hover:border-emerald-500/60 sm:w-36"
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isExternal
+                        ? onOpenDetail(item)
+                        : onOpenReader(item, meta.resumeMode)
+                    }
+                    className="relative block aspect-[2/3] w-full overflow-hidden bg-zinc-800 text-left"
+                    title={`${item.title} · +${meta.unreadCount} non lu(s)`}
+                  >
+                    {coverSrc ? (
+                      <img
+                        src={coverSrc}
+                        alt={`Couverture de ${item.title}`}
+                        loading="lazy"
+                        decoding="async"
+                        className="img-fade-in h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                        <BookOpen className="h-7 w-7" />
+                      </div>
+                    )}
+
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black via-black/75 to-transparent" />
+
+                    <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950 shadow">
+                      +{meta.unreadCount}
+                    </span>
+
+                    <div className="absolute inset-x-0 bottom-0 p-2">
+                      <p className="line-clamp-2 text-[11px] font-bold leading-snug text-white">
+                        {item.title}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-zinc-300">
+                        Ch. {meta.lastRead} / {meta.latest}
+                      </p>
+                    </div>
+
+                    <div className="absolute inset-x-0 bottom-0 h-1 bg-zinc-800/90">
+                      <div
+                        className="h-full bg-emerald-500"
+                        style={{ width: `${meta.progressPct}%` }}
+                      />
+                    </div>
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* 2. Barre d'actions Bibliothèque */}
@@ -904,7 +999,7 @@ export default function Library({
             return (
               <article
                 key={item.id}
-                className={`group relative overflow-hidden rounded-xl border bg-zinc-900 transition hover:-translate-y-0.5 hover:shadow-xl ${
+                className={`keep-dark group relative overflow-hidden rounded-xl border bg-zinc-900 transition hover:-translate-y-0.5 hover:shadow-xl ${
                   item.is_favorite
                     ? 'border-amber-500/50'
                     : 'border-zinc-800/90 hover:border-zinc-700'
@@ -923,7 +1018,7 @@ export default function Library({
                         alt={`Couverture de ${item.title}`}
                         loading="lazy"
                         decoding="async"
-                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                        className="img-fade-in h-full w-full object-cover transition duration-300 group-hover:scale-105"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-zinc-600">
@@ -1052,7 +1147,7 @@ export default function Library({
                         alt={`Couverture de ${item.title}`}
                         loading="lazy"
                         decoding="async"
-                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                        className="img-fade-in h-full w-full object-cover transition duration-300 group-hover:scale-105"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-zinc-600">
