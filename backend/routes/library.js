@@ -295,6 +295,7 @@ router.patch('/:id', async (req, res) => {
     publication_status,
     official_chapters,
     external_url,
+    is_favorite,
     status,
   } = req.body || {};
 
@@ -313,6 +314,7 @@ router.patch('/:id', async (req, res) => {
       publication_status,
       official_chapters,
       external_url,
+      is_favorite,
       status,
     });
 

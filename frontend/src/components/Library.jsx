@@ -16,6 +16,13 @@ import {
   Upload,
   ArrowUpDown,
   ExternalLink,
+  Star,
+  LayoutGrid,
+  LayoutList,
+  Compass,
+  BookMarked,
+  Flame,
+  Trophy,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 
@@ -80,6 +87,35 @@ function getCoverSrc(item, sourceDomains = {}) {
   return api.getProxyUrl(item.cover_url, referer);
 }
 
+function getResumeMeta(item) {
+  const lastRead = Number(item.last_read_chapter) || 0;
+  const latest = Number(item.latest_available_chapter) || 0;
+  const unreadCount = Math.max(0, Math.floor(latest - lastRead));
+  const progressPct = latest > 0 ? Math.min(100, Math.round((lastRead / latest) * 100)) : 0;
+  const isMidChapter =
+    lastRead > 0 &&
+    item.last_scroll_percent < 95 &&
+    (Number(item.last_read_page) > 1 || item.last_scroll_percent > 2);
+  const isChapterFinished = lastRead > 0 && item.last_scroll_percent >= 95;
+
+  let actionLabel = 'Commencer';
+  let resumeMode = 'resume';
+  if (lastRead > 0) {
+    if (isChapterFinished && latest > lastRead) {
+      actionLabel = 'Chapitre suivant';
+      resumeMode = 'next';
+    } else if (isMidChapter) {
+      actionLabel = `Reprendre Ch. ${lastRead}`;
+      resumeMode = 'resume';
+    } else {
+      actionLabel = `Continuer (Ch. ${lastRead})`;
+      resumeMode = 'resume';
+    }
+  }
+
+  return { lastRead, latest, unreadCount, progressPct, isMidChapter, actionLabel, resumeMode };
+}
+
 export default function Library({
   items,
   sourceDomains,
@@ -93,14 +129,23 @@ export default function Library({
   onOpenDetail,
   onOpenReader,
   onStatusChange,
+  onToggleFavorite,
   onSetManualChapter,
   onDelete,
   onGoToSearch,
+  onGoToDiscover,
 }) {
-  const [filter, setFilter] = useState('ALL');
+  const [filter, setFilter] = useState('ALL'); // ALL | FAVORITES | READING | PLAN_TO_READ | COMPLETED
   const [pubFilter, setPubFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('recent'); // recent | unread | alpha | progress
+  const [sortBy, setSortBy] = useState('recent');
   const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState(() => {
+    try {
+      return localStorage.getItem('scan-library-view') || 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [editingValue, setEditingValue] = useState('');
@@ -109,21 +154,64 @@ export default function Library({
 
   const fileInputRef = useRef(null);
 
-  const counts = useMemo(
-    () => ({
+  function changeViewMode(mode) {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('scan-library-view', mode);
+    } catch {
+      // Ignore
+    }
+  }
+
+  const stats = useMemo(() => {
+    let totalChaptersRead = 0;
+    let seriesWithUnread = 0;
+    let readingCount = 0;
+    let completedCount = 0;
+    let favoritesCount = 0;
+    let planCount = 0;
+
+    for (const item of items) {
+      const lastRead = Number(item.last_read_chapter) || 0;
+      const latest = Number(item.latest_available_chapter) || 0;
+      totalChaptersRead += Math.floor(lastRead);
+      if (item.status === 'READING') {
+        readingCount++;
+        if (latest > lastRead) seriesWithUnread++;
+      } else if (item.status === 'COMPLETED') {
+        completedCount++;
+      } else if (item.status === 'PLAN_TO_READ') {
+        planCount++;
+      }
+      if (item.is_favorite) favoritesCount++;
+    }
+
+    return {
       ALL: items.length,
-      READING: items.filter((i) => i.status === 'READING').length,
-      PLAN_TO_READ: items.filter((i) => i.status === 'PLAN_TO_READ').length,
-      COMPLETED: items.filter((i) => i.status === 'COMPLETED').length,
-    }),
-    [items]
-  );
+      FAVORITES: favoritesCount,
+      READING: readingCount,
+      PLAN_TO_READ: planCount,
+      COMPLETED: completedCount,
+      totalChaptersRead,
+      seriesWithUnread,
+    };
+  }, [items]);
+
+  // Dernière série active pour le bandeau Hero "Reprendre ta lecture"
+  const heroItem = useMemo(() => {
+    if (items.length === 0) return null;
+    const activeReading = items.find(
+      (i) => i.status === 'READING' && Number(i.last_read_chapter) > 0
+    );
+    return activeReading || items.find((i) => i.status === 'READING') || items[0];
+  }, [items]);
 
   const visibleItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
     const filtered = items.filter((item) => {
-      if (filter !== 'ALL' && item.status !== filter) return false;
+      if (filter === 'FAVORITES' && !item.is_favorite) return false;
+      if (filter !== 'ALL' && filter !== 'FAVORITES' && item.status !== filter) return false;
       if (pubFilter !== 'ALL' && item.publication_status !== pubFilter) return false;
       if (q) {
         const matchTitle = item.title.toLowerCase().includes(q);
@@ -135,7 +223,11 @@ export default function Library({
 
     const sorted = [...filtered];
     sorted.sort((a, b) => {
-      if (sortBy === 'latest_release') {
+      // Épingle les favoris en premier en mode de tri par défaut
+      if (sortBy === 'recent') {
+        const favDiff = (b.is_favorite ? 1 : 0) - (a.is_favorite ? 1 : 0);
+        if (favDiff !== 0) return favDiff;
+      } else if (sortBy === 'latest_release') {
         const ta = a.latest_chapter_date ? Date.parse(a.latest_chapter_date) : 0;
         const tb = b.latest_chapter_date ? Date.parse(b.latest_chapter_date) : 0;
         const validA = Number.isFinite(ta) ? ta : 0;
@@ -148,15 +240,16 @@ export default function Library({
       } else if (sortBy === 'alpha') {
         return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
       } else if (sortBy === 'progress') {
-        const pa = Number(a.latest_available_chapter) > 0
-          ? Number(a.last_read_chapter) / Number(a.latest_available_chapter)
-          : 0;
-        const pb = Number(b.latest_available_chapter) > 0
-          ? Number(b.last_read_chapter) / Number(b.latest_available_chapter)
-          : 0;
+        const pa =
+          Number(a.latest_available_chapter) > 0
+            ? Number(a.last_read_chapter) / Number(a.latest_available_chapter)
+            : 0;
+        const pb =
+          Number(b.latest_available_chapter) > 0
+            ? Number(b.last_read_chapter) / Number(b.latest_available_chapter)
+            : 0;
         if (pb !== pa) return pb - pa;
       }
-      // Défaut / tie-breaker : dernière lecture la plus récente
       return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
     });
 
@@ -220,19 +313,166 @@ export default function Library({
     }
   }
 
+  const heroMeta = heroItem ? getResumeMeta(heroItem) : null;
+  const heroCover = heroItem ? getCoverSrc(heroItem, sourceDomains) : null;
+  const heroExternal = heroItem && String(heroItem.preferred_source).toLowerCase() === 'japscan';
+
   return (
-    <div className="space-y-5">
-      {/* En-tête + actions (Refresh, Auto-refresh, Export/Import) */}
+    <div className="space-y-6">
+      {/* 1. Bandeau Hero "Reprendre ta lecture" + 4 mini stats */}
+      {!loading && heroItem && !searchQuery && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          {/* Hero Card */}
+          <section className="relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/70 p-4 sm:p-5 lg:col-span-8">
+            {heroCover && (
+              <img
+                src={heroCover}
+                alt=""
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-20 blur-2xl"
+              />
+            )}
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-zinc-950/90 via-zinc-950/75 to-zinc-950/40" />
+
+            <div className="relative flex items-center gap-4">
+              <button
+                type="button"
+                onClick={() => onOpenDetail(heroItem)}
+                className="relative h-32 w-24 shrink-0 overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-800 shadow-xl sm:h-36 sm:w-26"
+              >
+                {heroCover ? (
+                  <img
+                    src={heroCover}
+                    alt={`Couverture de ${heroItem.title}`}
+                    fetchPriority="high"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                    <BookOpen className="h-8 w-8" />
+                  </div>
+                )}
+              </button>
+
+              <div className="min-w-0 flex-1 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 px-2.5 py-0.5 font-semibold text-indigo-300">
+                    <Flame className="h-3 w-3" />
+                    Reprendre ta lecture
+                  </span>
+                  <span className="rounded bg-zinc-800/90 px-2 py-0.5 text-zinc-300">
+                    {heroItem.preferred_source}
+                  </span>
+                  {heroMeta.unreadCount > 0 && (
+                    <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-semibold text-emerald-300">
+                      +{heroMeta.unreadCount} à lire
+                    </span>
+                  )}
+                </div>
+
+                <h2 className="line-clamp-2 text-lg font-bold tracking-tight text-white sm:text-xl">
+                  {heroItem.title}
+                </h2>
+
+                <div className="max-w-md space-y-1">
+                  <div className="flex items-center justify-between text-xs text-zinc-300">
+                    <span>
+                      {heroMeta.lastRead > 0 ? `Ch. ${heroMeta.lastRead}` : 'Pas commencé'}
+                      {heroMeta.latest > 0 ? ` / ${heroMeta.latest}` : ''}
+                      {heroMeta.isMidChapter && heroItem.last_read_page > 1
+                        ? ` · Page ${heroItem.last_read_page}`
+                        : ''}
+                    </span>
+                    <span className="font-semibold text-indigo-300">{heroMeta.progressPct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800/90">
+                    <div
+                      className="h-full rounded-full bg-indigo-500 transition-all"
+                      style={{ width: `${heroMeta.progressPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {heroExternal ? (
+                    <a
+                      href={heroItem.last_read_chapter_url || heroItem.manga_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-indigo-500"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Ouvrir sur Japscan
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReader(heroItem, heroMeta.resumeMode)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-indigo-500"
+                    >
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                      {heroMeta.actionLabel}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenDetail(heroItem)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:text-white"
+                  >
+                    <ListOrdered className="h-3.5 w-3.5" />
+                    Fiche
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 4 Stats personnelles */}
+          <section className="grid grid-cols-2 gap-2.5 lg:col-span-4">
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5">
+              <div className="flex items-center justify-between text-zinc-400">
+                <span className="text-[11px] font-medium">En cours</span>
+                <BookMarked className="h-4 w-4 text-indigo-400" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.READING}</p>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5">
+              <div className="flex items-center justify-between text-zinc-400">
+                <span className="text-[11px] font-medium">Chapitres lus</span>
+                <BookOpen className="h-4 w-4 text-emerald-400" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.totalChaptersRead}</p>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5">
+              <div className="flex items-center justify-between text-zinc-400">
+                <span className="text-[11px] font-medium">À rattraper</span>
+                <Sparkles className="h-4 w-4 text-amber-400" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.seriesWithUnread}</p>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5">
+              <div className="flex items-center justify-between text-zinc-400">
+                <span className="text-[11px] font-medium">Terminées</span>
+                <Trophy className="h-4 w-4 text-cyan-400" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.COMPLETED}</p>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* 2. Barre d'actions Bibliothèque */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h2 className="text-xl font-bold tracking-tight text-zinc-100">Ma Bibliothèque</h2>
-          <p className="mt-0.5 text-sm text-zinc-400">
-            Suivi automatique par chapitre, tome et position exacte de lecture.
-          </p>
+          <h2 className="text-lg font-bold tracking-tight text-zinc-100">Ma Bibliothèque</h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-2 text-xs text-zinc-300 hover:border-zinc-700">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-700">
             <input
               type="checkbox"
               checked={Boolean(autoRefreshEnabled)}
@@ -245,8 +485,8 @@ export default function Library({
           <button
             type="button"
             onClick={onRefresh}
-            disabled={refreshing || counts.READING === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-indigo-500/60 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={refreshing || stats.READING === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-indigo-500/60 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-indigo-400' : ''}`} />
             {refreshing ? 'Vérification...' : 'Vérifier les sorties'}
@@ -257,7 +497,7 @@ export default function Library({
             onClick={handleExportJson}
             disabled={items.length === 0}
             title="Exporter ma bibliothèque en JSON"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
             Exporter
@@ -268,7 +508,7 @@ export default function Library({
             onClick={() => fileInputRef.current?.click()}
             disabled={importing}
             title="Importer une sauvegarde JSON"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
           >
             <Upload className="h-3.5 w-3.5" />
             {importing ? 'Import...' : 'Importer'}
@@ -283,7 +523,7 @@ export default function Library({
         </div>
       </div>
 
-      {/* Notices (Refresh / Backup) */}
+      {/* Notices */}
       {refreshSummary && (
         <div className="flex items-center justify-between rounded-xl border border-indigo-500/30 bg-indigo-950/30 px-4 py-2.5 text-sm text-indigo-200">
           <span>
@@ -312,11 +552,12 @@ export default function Library({
         </div>
       )}
 
-      {/* Onglets de statut lecture + barre de recherche locale / tri / statut VO */}
+      {/* 3. Onglets + Recherche locale + Tri + Switcher Cartes / Posters */}
       <div className="flex flex-col gap-3 border-b border-zinc-800/80 pb-3.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5">
           {[
             { key: 'ALL', label: 'Toutes' },
+            { key: 'FAVORITES', label: 'Favoris', star: true },
             { key: 'READING', label: 'En cours' },
             { key: 'PLAN_TO_READ', label: 'À lire' },
             { key: 'COMPLETED', label: 'Terminées' },
@@ -325,19 +566,26 @@ export default function Library({
               key={tab.key}
               type="button"
               onClick={() => setFilter(tab.key)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
                 filter === tab.key
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'bg-zinc-900/70 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
               }`}
             >
+              {tab.star && (
+                <Star
+                  className={`h-3.5 w-3.5 ${
+                    filter === tab.key ? 'fill-white text-white' : 'fill-amber-400 text-amber-400'
+                  }`}
+                />
+              )}
               {tab.label}
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[11px] ${
                   filter === tab.key ? 'bg-indigo-500/60 text-white' : 'bg-zinc-800 text-zinc-400'
                 }`}
               >
-                {counts[tab.key]}
+                {stats[tab.key]}
               </span>
             </button>
           ))}
@@ -345,13 +593,13 @@ export default function Library({
 
         {items.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[170px] flex-1 sm:flex-initial">
+            <div className="relative min-w-[150px] flex-1 sm:flex-initial">
               <Search
                 aria-hidden="true"
                 className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
               />
               <input
-                type="search"
+                type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filtrer par titre..."
@@ -364,9 +612,9 @@ export default function Library({
               aria-label="Filtrer par statut officiel"
               value={pubFilter}
               onChange={(e) => setPubFilter(e.target.value)}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
+              className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
             >
-              <option value="ALL">Statut VO : Tous</option>
+              <option value="ALL">VO : Tous</option>
               <option value="FINISHED">Terminées (VO)</option>
               <option value="RELEASING">En cours (VO)</option>
               <option value="HIATUS">En pause (VO)</option>
@@ -397,11 +645,41 @@ export default function Library({
                 </option>
               </select>
             </div>
+
+            {/* Switcher Vue Cartes / Vue Posters */}
+            <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
+              <button
+                type="button"
+                onClick={() => changeViewMode('cards')}
+                title="Vue Cartes détaillées"
+                aria-label="Vue Cartes détaillées"
+                className={`rounded-md p-1.5 transition ${
+                  viewMode === 'cards'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <LayoutList className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => changeViewMode('posters')}
+                title="Vue Posters (catalogue)"
+                aria-label="Vue Posters"
+                className={`rounded-md p-1.5 transition ${
+                  viewMode === 'posters'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Liste des séries */}
+      {/* 4. Grille des œuvres */}
       {loading ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((n) => (
@@ -421,18 +699,28 @@ export default function Library({
           </h3>
           <p className="mt-1 max-w-md text-sm text-zinc-400">
             {items.length === 0
-              ? 'Recherchez un manga ou webtoon pour comparer les sources (Aniverse, Anime-Sama, MangasKaï, SushiScan) et commencer votre lecture sans publicité.'
+              ? 'Explorez les tendances dans Découvrir ou recherchez un titre pour comparer vos 5 sources.'
               : 'Modifiez votre recherche ou vos filtres pour afficher vos autres séries.'}
           </p>
           {items.length === 0 ? (
-            <button
-              type="button"
-              onClick={onGoToSearch}
-              className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
-            >
-              <Search className="h-4 w-4" />
-              Rechercher un scan
-            </button>
+            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={onGoToDiscover}
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
+              >
+                <Compass className="h-4 w-4" />
+                Découvrir des tendances
+              </button>
+              <button
+                type="button"
+                onClick={onGoToSearch}
+                className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800"
+              >
+                <Search className="h-4 w-4" />
+                Rechercher un scan
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -447,43 +735,145 @@ export default function Library({
             </button>
           )}
         </div>
+      ) : viewMode === 'posters' ? (
+        /* VUE POSTERS (façon catalogue Netflix / Mihon) */
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          {visibleItems.map((item) => {
+            const meta = getResumeMeta(item);
+            const coverSrc = getCoverSrc(item, sourceDomains);
+            const isExternal = String(item.preferred_source).toLowerCase() === 'japscan';
+
+            return (
+              <article
+                key={item.id}
+                className={`group relative overflow-hidden rounded-xl border bg-zinc-900 transition hover:-translate-y-0.5 hover:shadow-xl ${
+                  item.is_favorite
+                    ? 'border-amber-500/50'
+                    : 'border-zinc-800/90 hover:border-zinc-700'
+                }`}
+              >
+                <div className="relative aspect-[2/3] w-full overflow-hidden bg-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => onOpenDetail(item)}
+                    className="block h-full w-full text-left focus:outline-none"
+                    title={`Voir ${item.title}`}
+                  >
+                    {coverSrc ? (
+                      <img
+                        src={coverSrc}
+                        alt={`Couverture de ${item.title}`}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                        <BookOpen className="h-9 w-9" />
+                      </div>
+                    )}
+                  </button>
+
+                  {/* Dégradé sombre bas de poster */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black via-black/75 to-transparent" />
+
+                  {/* Badge +N en haut à gauche */}
+                  {meta.unreadCount > 0 && (
+                    <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[11px] font-bold text-zinc-950 shadow">
+                      <Sparkles className="h-3 w-3" />+{meta.unreadCount}
+                    </span>
+                  )}
+
+                  {/* Bouton Favori ⭐ en haut à droite */}
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite?.(item)}
+                    title={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
+                    aria-label={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
+                    className={`absolute right-2 top-2 rounded-full p-1.5 backdrop-blur transition ${
+                      item.is_favorite
+                        ? 'bg-amber-500/25 text-amber-300'
+                        : 'bg-black/50 text-zinc-300 opacity-85 hover:text-amber-300'
+                    }`}
+                  >
+                    <Star className={`h-3.5 w-3.5 ${item.is_favorite ? 'fill-current' : ''}`} />
+                  </button>
+
+                  {/* Infos + bouton lecture rapide en bas du poster */}
+                  <div className="absolute inset-x-0 bottom-0 p-2.5">
+                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
+                      <span className="truncate rounded bg-black/65 px-1.5 py-0.5 font-medium text-indigo-300 backdrop-blur">
+                        {item.preferred_source}
+                      </span>
+                      <span className="shrink-0 font-semibold text-zinc-200">
+                        {meta.lastRead > 0 ? `Ch.${meta.lastRead}` : 'Nouveau'}
+                        {meta.latest > 0 ? `/${meta.latest}` : ''}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(item)}
+                      className="line-clamp-2 text-left text-xs font-bold leading-snug text-white hover:text-indigo-300"
+                    >
+                      {item.title}
+                    </button>
+
+                    <div className="mt-2 flex items-center gap-1.5">
+                      {isExternal ? (
+                        <a
+                          href={item.last_read_chapter_url || item.manga_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600/95 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          Japscan
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onOpenReader(item, meta.resumeMode)}
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600/95 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
+                        >
+                          <Play className="h-3 w-3 fill-current" />
+                          {meta.lastRead > 0 ? 'Reprendre' : 'Lire'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Barre de progression collée tout en bas */}
+                  <div className="absolute inset-x-0 bottom-0 h-1 bg-zinc-800/80">
+                    <div
+                      className={`h-full ${meta.unreadCount > 0 ? 'bg-indigo-500' : 'bg-emerald-500'}`}
+                      style={{ width: `${meta.progressPct}%` }}
+                    />
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
       ) : (
+        /* VUE CARTES DÉTAILLÉES */
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {visibleItems.map((item) => {
-            const lastRead = Number(item.last_read_chapter) || 0;
-            const latest = Number(item.latest_available_chapter) || 0;
-            const unreadCount = Math.max(0, Math.floor(latest - lastRead));
-            const progressPct =
-              latest > 0 ? Math.min(100, Math.round((lastRead / latest) * 100)) : 0;
-            const isMidChapter =
-              lastRead > 0 &&
-              item.last_scroll_percent < 95 &&
-              (Number(item.last_read_page) > 1 || item.last_scroll_percent > 2);
-            const isChapterFinished = lastRead > 0 && item.last_scroll_percent >= 95;
+            const { lastRead, latest, unreadCount, progressPct, isMidChapter, actionLabel, resumeMode } =
+              getResumeMeta(item);
             const coverSrc = getCoverSrc(item, sourceDomains);
             const releaseInfo = formatReleaseAge(item.latest_chapter_date);
             const isEditing = editingId === item.id;
             const isExternal = String(item.preferred_source).toLowerCase() === 'japscan';
 
-            let actionLabel = 'Commencer';
-            let resumeMode = 'resume';
-            if (lastRead > 0) {
-              if (isChapterFinished && latest > lastRead) {
-                actionLabel = 'Chapitre suivant';
-                resumeMode = 'next';
-              } else if (isMidChapter) {
-                actionLabel = `Reprendre Ch. ${lastRead}`;
-                resumeMode = 'resume';
-              } else {
-                actionLabel = `Continuer (Ch. ${lastRead})`;
-                resumeMode = 'resume';
-              }
-            }
-
             return (
               <article
                 key={item.id}
-                className="group flex flex-col justify-between gap-3 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3.5 transition hover:border-zinc-700 hover:bg-zinc-900"
+                className={`group flex flex-col justify-between gap-3 overflow-hidden rounded-xl border bg-zinc-900/60 p-3.5 transition hover:bg-zinc-900 ${
+                  item.is_favorite
+                    ? 'border-amber-500/40 hover:border-amber-500/60'
+                    : 'border-zinc-800/90 hover:border-zinc-700'
+                }`}
               >
                 {/* Partie haute : Couverture + Infos */}
                 <div className="flex min-w-0 gap-3.5">
@@ -516,14 +906,30 @@ export default function Library({
 
                   <div className="flex min-w-0 flex-1 flex-col justify-between">
                     <div>
-                      <button
-                        type="button"
-                        onClick={() => onOpenDetail(item)}
-                        className="line-clamp-2 text-left text-sm font-semibold leading-snug text-zinc-100 transition hover:text-indigo-300"
-                        title={`Voir les chapitres de ${item.title}`}
-                      >
-                        {item.title}
-                      </button>
+                      <div className="flex items-start justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetail(item)}
+                          className="line-clamp-2 text-left text-sm font-semibold leading-snug text-zinc-100 transition hover:text-indigo-300"
+                          title={`Voir les chapitres de ${item.title}`}
+                        >
+                          {item.title}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavorite?.(item)}
+                          title={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
+                          aria-label={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
+                          className={`shrink-0 rounded-md p-1 transition ${
+                            item.is_favorite
+                              ? 'text-amber-400 hover:bg-amber-500/15'
+                              : 'text-zinc-600 hover:bg-zinc-800 hover:text-amber-300'
+                          }`}
+                        >
+                          <Star className={`h-3.5 w-3.5 ${item.is_favorite ? 'fill-current' : ''}`} />
+                        </button>
+                      </div>
 
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
                         <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-medium text-indigo-300">

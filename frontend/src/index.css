@@ -13,9 +13,53 @@
   }
 
   body {
-    background-color: #09090b;
+    background-color: var(--color-zinc-950);
     color: #f4f4f5;
   }
+}
+
+/* Thèmes d'accentuation dynamiques (surcharge native des variables Tailwind v4) */
+html[data-accent="emerald"] {
+  --color-indigo-200: #a7f3d0;
+  --color-indigo-300: #6ee7b7;
+  --color-indigo-400: #34d399;
+  --color-indigo-500: #10b981;
+  --color-indigo-600: #059669;
+  --color-indigo-950: #022c22;
+}
+
+html[data-accent="crimson"] {
+  --color-indigo-200: #fecdd3;
+  --color-indigo-300: #fda4af;
+  --color-indigo-400: #fb7185;
+  --color-indigo-500: #f43f5e;
+  --color-indigo-600: #e11d48;
+  --color-indigo-950: #4c0519;
+}
+
+html[data-accent="amber"] {
+  --color-indigo-200: #fde68a;
+  --color-indigo-300: #fcd34d;
+  --color-indigo-400: #fbbf24;
+  --color-indigo-500: #f59e0b;
+  --color-indigo-600: #d97706;
+  --color-indigo-950: #451a03;
+}
+
+html[data-accent="violet"] {
+  --color-indigo-200: #ddd6fe;
+  --color-indigo-300: #c4b5fd;
+  --color-indigo-400: #a78bfa;
+  --color-indigo-500: #8b5cf6;
+  --color-indigo-600: #7c3aed;
+  --color-indigo-950: #2e1065;
+}
+
+/* Mode Noir pur OLED (idéal sur écran AMOLED Android) */
+html[data-oled="true"] {
+  --color-zinc-950: #000000;
+  --color-zinc-900: #09090b;
+  --color-zinc-800: #18181b;
 }
 
 /* Optimisation fluidité 60 FPS appliquée uniquement aux planches sous la ligne de flottaison */
@@ -31,7 +75,7 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: #09090b;
+  background: var(--color-zinc-950);
 }
 
 ::-webkit-scrollbar-thumb {

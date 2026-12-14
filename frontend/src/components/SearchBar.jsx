@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Search,
   Sparkles,
@@ -18,6 +18,7 @@ export default function SearchBar({
   libraryItems,
   sourceDomains = {},
   lastSearch,
+  externalSearch = null,
   onSearchComplete,
   onAddToLibrary,
   onOpenDetailFromSearch,
@@ -27,27 +28,43 @@ export default function SearchBar({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [addingUrl, setAddingUrl] = useState(null);
+  const lastExternalNonceRef = useRef(null);
 
   const trackedByUrl = new Map(libraryItems.map((item) => [item.manga_url, item]));
 
+  const runSearch = useCallback(
+    async (rawQuery) => {
+      const trimmed = String(rawQuery || '').trim();
+      if (trimmed.length < 2) {
+        setError('Saisissez au moins 2 caractères pour lancer la comparaison.');
+        return;
+      }
+
+      setError(null);
+      setLoading(true);
+      try {
+        const data = await api.search(trimmed);
+        onSearchComplete(data);
+      } catch (err) {
+        setError(err.message || 'Impossible d’effectuer la recherche.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [onSearchComplete]
+  );
+
+  useEffect(() => {
+    if (!externalSearch?.query || !externalSearch?.nonce) return;
+    if (lastExternalNonceRef.current === externalSearch.nonce) return;
+    lastExternalNonceRef.current = externalSearch.nonce;
+    setQuery(externalSearch.query);
+    runSearch(externalSearch.query);
+  }, [externalSearch, runSearch]);
+
   async function handleSubmit(e) {
     e.preventDefault();
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setError('Saisissez au moins 2 caractères pour lancer la comparaison.');
-      return;
-    }
-
-    setError(null);
-    setLoading(true);
-    try {
-      const data = await api.search(trimmed);
-      onSearchComplete(data);
-    } catch (err) {
-      setError(err.message || 'Impossible d’effectuer la recherche.');
-    } finally {
-      setLoading(false);
-    }
+    runSearch(query);
   }
 
   async function handleAdd(sourceItem) {

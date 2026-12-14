@@ -6,7 +6,7 @@ import {
   getChaptersFromSource,
   getPagesFromSource,
 } from '../sources/index.js';
-import { lookupMangaMetadata } from '../utils/metadata.js';
+import { lookupMangaMetadata, fetchDiscoverCatalog } from '../utils/metadata.js';
 import {
   DEFAULT_DOMAINS,
   getAllSourceDomains,
@@ -113,15 +113,34 @@ router.get('/pages', async (req, res) => {
  */
 router.get('/metadata', async (req, res) => {
   const title = String(req.query.title || '').trim();
+  const source = String(req.query.source || '').trim();
+  const mangaUrl = String(req.query.mangaUrl || '').trim();
   if (title.length < 2) {
     return res.status(400).json({ error: 'Le paramètre "title" est obligatoire.' });
   }
 
   try {
-    const metadata = await lookupMangaMetadata(title);
+    const metadata = await lookupMangaMetadata(title, { source, mangaUrl });
     res.json(metadata);
   } catch (err) {
     res.status(502).json({ error: err.message || 'Impossible de récupérer les métadonnées officielles.' });
+  }
+});
+
+/**
+ * GET /api/discover?category=trending|popular_manhwa|top|finished&genre=Action&page=1
+ * Renvoie les tendances, manhwas populaires, mieux notés et œuvres terminées via AniList.
+ */
+router.get('/discover', async (req, res) => {
+  const category = String(req.query.category || 'trending').trim();
+  const genre = String(req.query.genre || '').trim();
+  const page = Number.parseInt(req.query.page || '1', 10) || 1;
+
+  try {
+    const catalog = await fetchDiscoverCatalog({ category, genre, page });
+    res.json(catalog);
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Impossible de charger le catalogue Découvrir.' });
   }
 });
 

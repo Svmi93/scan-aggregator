@@ -83,7 +83,18 @@ export const api = {
       `/pages?source=${encodeURIComponent(source)}&chapterUrl=${encodeURIComponent(chapterUrl)}`
     ),
 
-  getMetadata: (title) => request(`/metadata?title=${encodeURIComponent(title)}`),
+  getMetadata: (title, { source = '', mangaUrl = '' } = {}) => {
+    const p = new URLSearchParams({ title });
+    if (source) p.set('source', source);
+    if (mangaUrl) p.set('mangaUrl', mangaUrl);
+    return request(`/metadata?${p.toString()}`);
+  },
+
+  getDiscover: ({ category = 'trending', genre = '', page = 1 } = {}) => {
+    const p = new URLSearchParams({ category, page: String(page) });
+    if (genre) p.set('genre', genre);
+    return request(`/discover?${p.toString()}`);
+  },
 
   getDomains: () => request('/domains'),
 

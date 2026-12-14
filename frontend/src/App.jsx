@@ -1,18 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookMarked, Globe, Library as LibraryIcon, LogOut, Search, Smartphone } from 'lucide-react';
+import {
+  BookMarked,
+  Compass,
+  Globe,
+  Library as LibraryIcon,
+  LogOut,
+  Palette,
+  Search,
+  Smartphone,
+} from 'lucide-react';
 import { api } from './api/client.js';
 import Library from './components/Library.jsx';
+import Discover from './components/Discover.jsx';
 import SearchBar from './components/SearchBar.jsx';
 import MangaDetail from './components/MangaDetail.jsx';
 import Reader from './components/Reader.jsx';
 import DomainsModal from './components/DomainsModal.jsx';
 import MobileModal from './components/MobileModal.jsx';
+import ThemeModal from './components/ThemeModal.jsx';
 import LoginScreen from './components/LoginScreen.jsx';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 export default function App() {
-  const [view, setView] = useState('library'); // library | search | detail | reader
+  const [view, setView] = useState('library'); // library | discover | search | detail | reader
   const [detailOrigin, setDetailOrigin] = useState('library'); // library | search
   const [readerOrigin, setReaderOrigin] = useState('library'); // library | search | detail
   const [libraryItems, setLibraryItems] = useState([]);
@@ -20,11 +31,27 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshSummary, setRefreshSummary] = useState(null);
   const [lastSearch, setLastSearch] = useState(null);
+  const [externalSearch, setExternalSearch] = useState(null);
   const [detailManga, setDetailManga] = useState(null);
   const [readerState, setReaderState] = useState(null); // { manga, mode, initialChapterUrl }
   const [bannerError, setBannerError] = useState(null);
   const [showDomainsModal, setShowDomainsModal] = useState(false);
   const [showMobileModal, setShowMobileModal] = useState(false);
+  const [showThemeModal, setShowThemeModal] = useState(false);
+  const [accentTheme, setAccentTheme] = useState(() => {
+    try {
+      return localStorage.getItem('scan-theme-accent') || 'indigo';
+    } catch {
+      return 'indigo';
+    }
+  });
+  const [oledMode, setOledMode] = useState(() => {
+    try {
+      return localStorage.getItem('scan-theme-oled') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [sourceDomains, setSourceDomains] = useState({});
   const [authState, setAuthState] = useState({
     checked: false,
@@ -39,6 +66,26 @@ export default function App() {
     }
   });
   const autoRefreshCheckedRef = useRef(false);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (accentTheme && accentTheme !== 'indigo') {
+      root.dataset.accent = accentTheme;
+    } else {
+      delete root.dataset.accent;
+    }
+    if (oledMode) {
+      root.dataset.oled = 'true';
+    } else {
+      delete root.dataset.oled;
+    }
+    try {
+      localStorage.setItem('scan-theme-accent', accentTheme || 'indigo');
+      localStorage.setItem('scan-theme-oled', String(Boolean(oledMode)));
+    } catch {
+      // Ignore
+    }
+  }, [accentTheme, oledMode]);
 
   const loadLibrary = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoadingLibrary(true);
@@ -404,6 +451,28 @@ export default function App() {
     [ensureInLibrary, upsertLocalLibraryItem]
   );
 
+  const handleToggleFavorite = useCallback(
+    async (manga) => {
+      if (!manga?.id) return;
+      try {
+        const updated = await api.updateLibraryItem(manga.id, {
+          is_favorite: !manga.is_favorite,
+        });
+        upsertLocalLibraryItem(updated);
+      } catch (err) {
+        setBannerError(err.message || 'Impossible de modifier les favoris.');
+      }
+    },
+    [upsertLocalLibraryItem]
+  );
+
+  const handleCompareFromDiscover = useCallback((title) => {
+    const clean = String(title || '').trim();
+    if (!clean) return;
+    setExternalSearch({ query: clean, nonce: Date.now() });
+    setView('search');
+  }, []);
+
   const handleDelete = useCallback(async (id) => {
     try {
       await api.deleteLibraryItem(id);
@@ -452,7 +521,7 @@ export default function App() {
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400">
               <BookMarked className="h-4 w-4" />
             </span>
-            <span className="hidden text-base font-bold tracking-tight text-zinc-100 sm:inline">
+            <span className="text-sm font-bold tracking-tight text-zinc-100 sm:text-base">
               Scan Aggregator
             </span>
           </button>
@@ -461,35 +530,63 @@ export default function App() {
             aria-label="Navigation principale"
             className="flex min-w-0 items-center gap-1 text-xs sm:gap-1.5 sm:text-sm"
           >
-            <button
-              type="button"
-              onClick={() => setView('library')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition sm:px-3 ${
-                view === 'library' || (view === 'detail' && detailOrigin === 'library')
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-              }`}
-            >
-              <LibraryIcon className="h-4 w-4 shrink-0" />
-              <span>Bibliothèque</span>
-              {totalUnreadSeries > 0 && (
-                <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[11px] font-bold text-zinc-950">
-                  {totalUnreadSeries}
-                </span>
-              )}
-            </button>
+            {/* Onglets principaux (desktop / tablette >= sm) */}
+            <div className="hidden items-center gap-1 sm:flex">
+              <button
+                type="button"
+                onClick={() => setView('library')}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  view === 'library' || (view === 'detail' && detailOrigin === 'library')
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                }`}
+              >
+                <LibraryIcon className="h-4 w-4 shrink-0" />
+                <span>Bibliothèque</span>
+                {totalUnreadSeries > 0 && (
+                  <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[11px] font-bold text-zinc-950">
+                    {totalUnreadSeries}
+                  </span>
+                )}
+              </button>
 
+              <button
+                type="button"
+                onClick={() => setView('discover')}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  view === 'discover'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                }`}
+              >
+                <Compass className="h-4 w-4 shrink-0" />
+                <span>Découvrir</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setView('search')}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                  view === 'search' || (view === 'detail' && detailOrigin === 'search')
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                }`}
+              >
+                <Search className="h-4 w-4 shrink-0" />
+                <span>Recherche</span>
+              </button>
+            </div>
+
+            {/* Boutons utilitaires (toujours compacts sur mobile) */}
             <button
               type="button"
-              onClick={() => setView('search')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition sm:px-3 ${
-                view === 'search' || (view === 'detail' && detailOrigin === 'search')
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-              }`}
+              onClick={() => setShowThemeModal(true)}
+              title="Thème & Mode OLED"
+              aria-label="Apparence et thème"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-white lg:px-2.5 lg:py-1.5"
             >
-              <Search className="h-4 w-4 shrink-0" />
-              <span>Recherche</span>
+              <Palette className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="hidden lg:inline">Thème</span>
             </button>
 
             <button
@@ -497,10 +594,10 @@ export default function App() {
               onClick={() => setShowMobileModal(true)}
               title="Synchro PC ↔ Mobile (Turso & Termux)"
               aria-label="Synchro PC et Mobile"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white sm:px-2.5 sm:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white lg:px-2.5 lg:py-1.5"
             >
               <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="hidden md:inline">Mobile</span>
+              <span className="hidden lg:inline">Mobile</span>
             </button>
 
             <button
@@ -508,10 +605,10 @@ export default function App() {
               onClick={() => setShowDomainsModal(true)}
               title="Configurer les domaines des sources (ex. .tv → .org)"
               aria-label="Configurer les domaines des sources"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white sm:px-2.5 sm:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white lg:px-2.5 lg:py-1.5"
             >
               <Globe className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Domaines</span>
+              <span className="hidden lg:inline">Domaines</span>
             </button>
 
             {authState.authEnabled && (
@@ -527,6 +624,56 @@ export default function App() {
             )}
           </nav>
         </div>
+
+        {/* Barre d'onglets mobile (3 colonnes égales, zéro débordement horizontal) */}
+        <nav
+          aria-label="Navigation mobile"
+          className="grid grid-cols-3 gap-1 border-t border-zinc-800/70 px-2 py-1.5 sm:hidden"
+        >
+          <button
+            type="button"
+            onClick={() => setView('library')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+              view === 'library' || (view === 'detail' && detailOrigin === 'library')
+                ? 'bg-indigo-600 text-white'
+                : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+            }`}
+          >
+            <LibraryIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Biblio</span>
+            {totalUnreadSeries > 0 && (
+              <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[10px] font-bold text-zinc-950">
+                {totalUnreadSeries}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setView('discover')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+              view === 'discover'
+                ? 'bg-indigo-600 text-white'
+                : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+            }`}
+          >
+            <Compass className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Découvrir</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setView('search')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition ${
+              view === 'search' || (view === 'detail' && detailOrigin === 'search')
+                ? 'bg-indigo-600 text-white'
+                : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+            }`}
+          >
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Recherche</span>
+          </button>
+        </nav>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6">
@@ -561,8 +708,17 @@ export default function App() {
             onOpenReader={handleOpenReaderFromLibrary}
             onStatusChange={handleStatusChange}
             onSetManualChapter={handleSetManualChapter}
+            onToggleFavorite={handleToggleFavorite}
             onDelete={handleDelete}
             onGoToSearch={() => setView('search')}
+            onGoToDiscover={() => setView('discover')}
+          />
+        )}
+
+        {view === 'discover' && (
+          <Discover
+            libraryItems={libraryItems}
+            onCompareTitle={handleCompareFromDiscover}
           />
         )}
 
@@ -571,6 +727,7 @@ export default function App() {
             libraryItems={libraryItems}
             sourceDomains={sourceDomains}
             lastSearch={lastSearch}
+            externalSearch={externalSearch}
             onSearchComplete={setLastSearch}
             onAddToLibrary={handleAddToLibrary}
             onOpenDetailFromSearch={handleOpenDetailFromSearch}
@@ -588,6 +745,7 @@ export default function App() {
             onAddToLibrary={handleAddToLibrary}
             onStatusChange={handleStatusChange}
             onSetManualChapter={handleSetManualChapter}
+            onToggleFavorite={handleToggleFavorite}
             onSwitchSource={handleSwitchSource}
             onMangaUpdated={upsertLocalLibraryItem}
           />
@@ -603,6 +761,15 @@ export default function App() {
       <MobileModal
         open={showMobileModal}
         onClose={() => setShowMobileModal(false)}
+      />
+
+      <ThemeModal
+        open={showThemeModal}
+        accent={accentTheme}
+        oled={oledMode}
+        onChangeAccent={setAccentTheme}
+        onToggleOled={setOledMode}
+        onClose={() => setShowThemeModal(false)}
       />
     </div>
   );

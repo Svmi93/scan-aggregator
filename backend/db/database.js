@@ -204,6 +204,7 @@ export async function initDatabase() {
         publication_status TEXT,
         official_chapters INTEGER,
         external_url TEXT,
+        is_favorite INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'READING' CHECK(status IN ('READING', 'PLAN_TO_READ', 'COMPLETED')),
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       )
@@ -229,6 +230,7 @@ export async function initDatabase() {
       ['publication_status', 'ALTER TABLE library ADD COLUMN publication_status TEXT'],
       ['official_chapters', 'ALTER TABLE library ADD COLUMN official_chapters INTEGER'],
       ['external_url', 'ALTER TABLE library ADD COLUMN external_url TEXT'],
+      ['is_favorite', 'ALTER TABLE library ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0'],
     ];
 
     for (const [col, sql] of migrations) {
@@ -440,6 +442,7 @@ export async function updateLibraryMeta(
     publication_status,
     official_chapters,
     external_url,
+    is_favorite,
     status,
   }
 ) {
@@ -455,6 +458,9 @@ export async function updateLibraryMeta(
     Boolean(clear_chapter_url) ||
     (manga_url && manga_url !== existing.manga_url) ||
     (preferred_source && preferred_source !== existing.preferred_source);
+
+  const favValue =
+    is_favorite !== undefined && is_favorite !== null ? (is_favorite ? 1 : 0) : null;
 
   await db.execute({
     sql: `
@@ -473,6 +479,7 @@ export async function updateLibraryMeta(
         publication_status = COALESCE(?, publication_status),
         official_chapters = COALESCE(?, official_chapters),
         external_url = COALESCE(?, external_url),
+        is_favorite = COALESCE(?, is_favorite),
         status = COALESCE(?, status),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
@@ -492,6 +499,7 @@ export async function updateLibraryMeta(
         ? Number.parseInt(official_chapters, 10) || null
         : null,
       external_url ?? null,
+      favValue,
       status ?? null,
       id,
     ],
@@ -537,9 +545,10 @@ export async function importLibraryItems(items) {
           publication_status,
           official_chapters,
           external_url,
+          is_favorite,
           status,
           updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
         ON CONFLICT(manga_url) DO UPDATE SET
           title = COALESCE(excluded.title, library.title),
           cover_url = COALESCE(excluded.cover_url, library.cover_url),
@@ -550,6 +559,7 @@ export async function importLibraryItems(items) {
           publication_status = COALESCE(excluded.publication_status, library.publication_status),
           official_chapters = COALESCE(excluded.official_chapters, library.official_chapters),
           external_url = COALESCE(excluded.external_url, library.external_url),
+          is_favorite = MAX(library.is_favorite, excluded.is_favorite),
           status = excluded.status
       `,
       args: [
@@ -568,6 +578,7 @@ export async function importLibraryItems(items) {
           ? Number.parseInt(raw.official_chapters, 10) || null
           : null,
         raw.external_url || null,
+        raw.is_favorite ? 1 : 0,
         safeStatus,
         typeof raw.updated_at === 'string' ? raw.updated_at : null,
       ],

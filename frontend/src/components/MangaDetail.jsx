@@ -127,6 +127,7 @@ export default function MangaDetail({
   onResumeReading,
   onAddToLibrary,
   onStatusChange,
+  onToggleFavorite,
   onSetManualChapter,
   onSwitchSource,
   onMangaUpdated,
@@ -145,6 +146,7 @@ export default function MangaDetail({
   const [loadingAlternatives, setLoadingAlternatives] = useState(false);
   const [alternativeSources, setAlternativeSources] = useState([]);
   const [switchingUrl, setSwitchingUrl] = useState(null);
+  const [expandSynopsis, setExpandSynopsis] = useState(false);
   const [metadata, setMetadata] = useState(() =>
     manga.publication_status
       ? {
@@ -218,29 +220,34 @@ export default function MangaDetail({
     fetchChapters();
   }, [fetchChapters]);
 
-  // Récupération non bloquante du statut officiel (AniList + fallback MyAnimeList)
+  // Récupération non bloquante des métadonnées (AniList → MAL → secours source)
   useEffect(() => {
     let cancelled = false;
     setLoadingMeta(true);
 
     api
-      .getMetadata(manga.title)
+      .getMetadata(manga.title, {
+        source: manga.preferred_source,
+        mangaUrl: manga.manga_url,
+      })
       .then((meta) => {
         if (cancelled) return;
         setMetadata(meta);
 
+        const hasOfficialFields = Boolean(meta?.status || meta?.officialChapters || meta?.siteUrl);
         if (
           meta?.found &&
+          hasOfficialFields &&
           manga.id &&
-          (meta.status !== manga.publication_status ||
-            (meta.officialChapters || null) !== (manga.official_chapters || null) ||
-            (meta.siteUrl || null) !== (manga.external_url || null))
+          ((meta.status && meta.status !== manga.publication_status) ||
+            (meta.officialChapters && meta.officialChapters !== (manga.official_chapters || null)) ||
+            (meta.siteUrl && meta.siteUrl !== (manga.external_url || null)))
         ) {
           api
             .updateLibraryItem(manga.id, {
-              publication_status: meta.status,
-              official_chapters: meta.officialChapters,
-              external_url: meta.siteUrl,
+              publication_status: meta.status || manga.publication_status,
+              official_chapters: meta.officialChapters || manga.official_chapters,
+              external_url: meta.siteUrl || manga.external_url,
             })
             .then((updated) => onMangaUpdated?.(updated))
             .catch(() => {});
@@ -257,6 +264,8 @@ export default function MangaDetail({
   }, [
     manga.id,
     manga.title,
+    manga.preferred_source,
+    manga.manga_url,
     manga.publication_status,
     manga.official_chapters,
     manga.external_url,
@@ -464,81 +473,141 @@ export default function MangaDetail({
         </button>
       </div>
 
-      {/* Carte d'en-tête de l'œuvre */}
-      <section className="flex flex-col gap-5 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-5 sm:flex-row">
-        <div className="h-52 w-36 shrink-0 self-center overflow-hidden rounded-xl bg-zinc-800 shadow-lg sm:self-start">
-          {coverSrc ? (
+      {/* Carte d'en-tête enrichie avec bannière panoramique */}
+      <section className="relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/60">
+        {/* Bannière AniList ou fond flouté de la couverture */}
+        <div className="relative h-32 w-full overflow-hidden bg-zinc-950 sm:h-44">
+          {metadata?.bannerImage ? (
+            <img
+              src={metadata.bannerImage}
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full object-cover opacity-55"
+            />
+          ) : coverSrc ? (
             <img
               src={coverSrc}
-              alt={`Couverture de ${manga.title}`}
-              fetchPriority="high"
-              className="h-full w-full object-cover"
+              alt=""
+              aria-hidden="true"
+              className="h-full w-full scale-110 object-cover opacity-30 blur-2xl"
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center text-zinc-600">
-              <BookOpen className="h-10 w-10" />
-            </div>
+            <div className="h-full w-full bg-gradient-to-br from-indigo-950/60 via-zinc-900 to-zinc-950" />
           )}
+          <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/60 to-transparent" />
         </div>
 
-        <div className="flex min-w-0 flex-1 flex-col justify-between gap-4">
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 text-xs font-semibold text-indigo-300">
-                {manga.preferred_source}
-              </span>
-              {chapters.length > 0 && (
-                <span className="rounded-md bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">
-                  {chapters.length} {unitPlural} disponibles
-                </span>
-              )}
-              {pubBadge && pubDisplayLabel ? (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold ${pubBadge.className}`}
-                >
-                  {pubDisplayLabel}
-                </span>
-              ) : (
-                loadingMeta && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-zinc-800/80 px-2 py-0.5 text-[11px] text-zinc-400">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    Statut officiel...
-                  </span>
-                )
-              )}
-              {metadata?.averageScore && (
-                <span className="inline-flex items-center gap-1 rounded-md bg-zinc-800/90 px-2 py-0.5 text-xs font-medium text-amber-300">
-                  <Star className="h-3 w-3 fill-current" />
-                  {metadata.averageScore}%
-                </span>
-              )}
-              {metadata?.siteUrl && (
-                <a
-                  href={metadata.siteUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-                  title={`Voir sur ${metadata.provider || 'AniList'}`}
-                >
-                  {metadata.provider || 'AniList'}
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-              {metadata?.malUrl && metadata.malUrl !== metadata.siteUrl && (
-                <a
-                  href={metadata.malUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
-                  title="Voir sur MyAnimeList"
-                >
-                  MAL
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
-            </div>
+        <div className="relative -mt-16 flex flex-col gap-5 px-4 pb-5 sm:-mt-20 sm:flex-row sm:px-6 sm:pb-6">
+          <div className="h-52 w-36 shrink-0 self-center overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-800 shadow-2xl sm:self-start">
+            {coverSrc ? (
+              <img
+                src={coverSrc}
+                alt={`Couverture de ${manga.title}`}
+                fetchPriority="high"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                <BookOpen className="h-10 w-10" />
+              </div>
+            )}
+          </div>
 
-            <h1 className="text-2xl font-bold tracking-tight text-zinc-100">{manga.title}</h1>
+          <div className="flex min-w-0 flex-1 flex-col justify-between gap-4 pt-1 sm:pt-12">
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-md bg-indigo-500/20 px-2 py-0.5 text-xs font-semibold text-indigo-300">
+                  {manga.preferred_source}
+                </span>
+                {chapters.length > 0 && (
+                  <span className="rounded-md bg-zinc-800/90 px-2 py-0.5 text-xs text-zinc-300">
+                    {chapters.length} {unitPlural} disponibles
+                  </span>
+                )}
+                {metadata?.year && (
+                  <span className="rounded-md bg-zinc-800/80 px-2 py-0.5 text-xs text-zinc-400">
+                    {metadata.year}
+                  </span>
+                )}
+                {pubBadge && pubDisplayLabel ? (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold ${pubBadge.className}`}
+                  >
+                    {pubDisplayLabel}
+                  </span>
+                ) : (
+                  loadingMeta && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-zinc-800/80 px-2 py-0.5 text-[11px] text-zinc-400">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      Statut officiel...
+                    </span>
+                  )
+                )}
+                {metadata?.averageScore && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-zinc-800/90 px-2 py-0.5 text-xs font-medium text-amber-300">
+                    <Star className="h-3 w-3 fill-current" />
+                    {metadata.averageScore}%
+                  </span>
+                )}
+                {metadata?.siteUrl && (
+                  <a
+                    href={metadata.siteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    title={`Voir sur ${metadata.provider || 'AniList'}`}
+                  >
+                    {metadata.provider || 'AniList'}
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+                {metadata?.malUrl && metadata.malUrl !== metadata.siteUrl && (
+                  <a
+                    href={metadata.malUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                    title="Voir sur MyAnimeList"
+                  >
+                    MAL
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+
+              <h1 className="text-2xl font-bold tracking-tight text-zinc-100">{manga.title}</h1>
+
+              {/* Tags de genres AniList */}
+              {metadata?.genres?.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {metadata.genres.map((genre) => (
+                    <span
+                      key={genre}
+                      className="rounded-full border border-zinc-800 bg-zinc-950/70 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300"
+                    >
+                      {genre}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Synopsis repliable */}
+              {metadata?.description && (
+                <div className="max-w-2xl text-xs leading-relaxed text-zinc-400">
+                  <p className={expandSynopsis ? 'whitespace-pre-line' : 'line-clamp-3'}>
+                    {metadata.description}
+                  </p>
+                  {metadata.description.length > 180 && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandSynopsis((v) => !v)}
+                      className="mt-1 font-medium text-indigo-400 hover:text-indigo-300"
+                    >
+                      {expandSynopsis ? 'Réduire le synopsis' : 'Lire la suite'}
+                    </button>
+                  )}
+                </div>
+              )}
 
             {/* Indicateur clair de dernière sortie */}
             {latestDateInfo ? (
@@ -666,6 +735,22 @@ export default function MangaDetail({
               </button>
             )}
 
+            {manga.id && (
+              <button
+                type="button"
+                onClick={() => onToggleFavorite?.(manga)}
+                title={manga.is_favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-medium transition ${
+                  manga.is_favorite
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-amber-500/40 hover:text-amber-200'
+                }`}
+              >
+                <Star className={`h-3.5 w-3.5 ${manga.is_favorite ? 'fill-current' : ''}`} />
+                {manga.is_favorite ? 'Favori' : 'Favoris'}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleToggleSourceSwitcher}
@@ -678,6 +763,7 @@ export default function MangaDetail({
               <ArrowLeftRight className="h-3.5 w-3.5" />
               Changer de source
             </button>
+          </div>
           </div>
         </div>
       </section>
