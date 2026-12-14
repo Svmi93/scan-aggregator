@@ -12,6 +12,7 @@
     "dev:frontend": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
     "render:build": "npm --prefix backend install --omit=dev && npm --prefix frontend install --include=dev && npm --prefix frontend run build",
+    "android:setup": "npm --prefix backend install --omit=dev --omit=optional && npm --prefix frontend install --include=dev && npm --prefix frontend run build",
     "start": "npm --prefix backend start"
   }
 }

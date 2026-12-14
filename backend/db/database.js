@@ -1,4 +1,3 @@
-import { createClient } from '@libsql/client';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -18,6 +17,11 @@ function buildClientUrl() {
   // pathToFileURL gère proprement Windows (lettre de lecteur + espaces dans le chemin)
   return pathToFileURL(path.resolve(LOCAL_DB_PATH)).href;
 }
+
+// Pour Turso (Cloud / Android Termux), on utilise @libsql/client/web (100 % pur JS, zéro binaire natif)
+const { createClient } = isTurso
+  ? await import('@libsql/client/web')
+  : await import('@libsql/client');
 
 const db = createClient(
   isTurso

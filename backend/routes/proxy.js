@@ -32,17 +32,29 @@ router.get('/', async (req, res) => {
     }
   });
 
+  const isMangaDexHost =
+    parsedImageUrl.hostname === 'mangadex.org' ||
+    parsedImageUrl.hostname.endsWith('.mangadex.org') ||
+    parsedImageUrl.hostname.endsWith('.mangadex.network');
+
+  const requestHeaders = isMangaDexHost
+    ? {
+        'User-Agent': 'ScanAggregator/1.0 (personal-reader)',
+        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      }
+    : {
+        'User-Agent': DEFAULT_USER_AGENT,
+        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        Referer: effectiveReferer,
+        Origin: new URL(effectiveReferer).origin,
+      };
+
   try {
     const upstream = await httpClient.get(parsedImageUrl.href, {
       responseType: 'stream',
       timeout: 15_000,
       signal: controller.signal,
-      headers: {
-        'User-Agent': DEFAULT_USER_AGENT,
-        Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-        Referer: effectiveReferer,
-        Origin: new URL(effectiveReferer).origin,
-      },
+      headers: requestHeaders,
       validateStatus: (status) => status >= 200 && status < 400,
     });
 
