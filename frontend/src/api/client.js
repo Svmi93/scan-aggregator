@@ -71,10 +71,15 @@ export const api = {
 
   getHistory: (limit = 30) => request(`/library/history?limit=${limit}`),
 
+  getActivity: (days = 84) => request(`/library/activity?days=${days}`),
+
   addHistory: (payload) =>
     request('/library/history', { method: 'POST', body: JSON.stringify(payload) }),
 
   clearHistory: () => request('/library/history', { method: 'DELETE' }),
+
+  getRecommendations: (titles) =>
+    request('/recommendations', { method: 'POST', body: JSON.stringify({ titles }) }),
 
   translate: (text) =>
     request('/translate', { method: 'POST', body: JSON.stringify({ text }) }),

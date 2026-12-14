@@ -773,11 +773,11 @@ export async function recordReadingHistory({
       ],
     });
 
-    // Garde au maximum les 60 dernières entrées pour rester léger sur Turso
+    // Garde au maximum les 300 dernières entrées (~12 semaines de heatmap, très léger sur Turso)
     await db.execute(`
       DELETE FROM reading_history
       WHERE id NOT IN (
-        SELECT id FROM reading_history ORDER BY read_at DESC, id DESC LIMIT 60
+        SELECT id FROM reading_history ORDER BY read_at DESC, id DESC LIMIT 300
       )
     `);
   }
@@ -789,6 +789,70 @@ export async function clearReadingHistory() {
   await initDatabase();
   await db.execute('DELETE FROM reading_history');
   return true;
+}
+
+/**
+ * Calcule l'activité quotidienne (84 derniers jours = 12 semaines) et la série de jours consécutifs (Streak)
+ * directement depuis la table reading_history (zéro table supplémentaire).
+ */
+export async function getReadingActivity(days = 84) {
+  await initDatabase();
+  const safeDays = Math.min(180, Math.max(7, Number.parseInt(days, 10) || 84));
+  const res = await db.execute({
+    sql: `
+      SELECT substr(read_at, 1, 10) AS day, COUNT(*) AS count
+      FROM reading_history
+      WHERE read_at >= date('now', ?)
+      GROUP BY day
+      ORDER BY day ASC
+    `,
+    args: [`-${safeDays} days`],
+  });
+
+  const countByDay = new Map();
+  for (const row of res.rows || []) {
+    if (row.day) countByDay.set(row.day, Number(row.count) || 0);
+  }
+
+  // Construit les 84 jours consécutifs jusqu'à aujourd'hui (UTC)
+  const today = new Date();
+  const daily = [];
+  for (let offset = safeDays - 1; offset >= 0; offset--) {
+    const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - offset));
+    const key = d.toISOString().slice(0, 10);
+    daily.push({ day: key, count: countByDay.get(key) || 0 });
+  }
+
+  // Calcul du streak actuel (aujourd'hui ou hier toléré pour ne pas casser la série avant de lire ce soir)
+  let currentStreak = 0;
+  const lastIdx = daily.length - 1;
+  let cursor = daily[lastIdx]?.count > 0 ? lastIdx : lastIdx - 1;
+  while (cursor >= 0 && daily[cursor]?.count > 0) {
+    currentStreak++;
+    cursor--;
+  }
+
+  // Record de streak sur la période
+  let longestStreak = 0;
+  let running = 0;
+  let activeDays = 0;
+  for (const entry of daily) {
+    if (entry.count > 0) {
+      activeDays++;
+      running++;
+      if (running > longestStreak) longestStreak = running;
+    } else {
+      running = 0;
+    }
+  }
+
+  return {
+    days: safeDays,
+    currentStreak,
+    longestStreak,
+    activeDays,
+    daily,
+  };
 }
 
 function replaceOriginIfMatching(rawUrl, targetOrigin, onlyIfMatchesHost = null) {

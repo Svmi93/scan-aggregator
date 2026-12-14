@@ -4,6 +4,7 @@ import {
   Sparkles,
   Trophy,
   CheckCircle2,
+  Heart,
   Search,
   Star,
   Loader2,
@@ -15,6 +16,7 @@ import {
 import { api } from '../api/client.js';
 
 const CATEGORIES = [
+  { key: 'for_you', label: 'Pour toi', icon: Heart },
   { key: 'trending', label: 'Tendances', icon: Flame },
   { key: 'popular_manhwa', label: 'Manhwas', icon: Sparkles },
   { key: 'top', label: 'Mieux notés', icon: Trophy },
@@ -85,6 +87,16 @@ export default function Discover({ libraryItems = [], onCompareTitle }) {
     return set;
   }, [libraryItems]);
 
+  // Graines pour "Pour toi" : favoris + mieux notés (4-5★) en priorité, sinon séries en cours
+  const seedTitles = useMemo(() => {
+    const ranked = [...libraryItems].sort((a, b) => {
+      const scoreA = (a.is_favorite ? 100 : 0) + (Number(a.rating) || 0) * 15 + (a.status === 'READING' ? 5 : 0);
+      const scoreB = (b.is_favorite ? 100 : 0) + (Number(b.rating) || 0) * 15 + (b.status === 'READING' ? 5 : 0);
+      return scoreB - scoreA;
+    });
+    return ranked.slice(0, 4).map((i) => i.title);
+  }, [libraryItems]);
+
   const fetchPage = useCallback(async ({ cat, g, targetPage, append = false }) => {
     const reqId = ++requestIdRef.current;
     if (append) {
@@ -95,6 +107,31 @@ export default function Discover({ libraryItems = [], onCompareTitle }) {
     }
 
     try {
+      if (cat === 'for_you') {
+        if (seedTitles.length === 0) {
+          if (reqId === requestIdRef.current) {
+            setItems([]);
+            setHasNextPage(false);
+            setError(null);
+          }
+          return;
+        }
+        const data = await api.getRecommendations(seedTitles);
+        if (reqId !== requestIdRef.current) return;
+        const raw = Array.isArray(data?.items) ? data.items : [];
+        // Exclut automatiquement ce qui est déjà dans la bibliothèque
+        const filtered = raw.filter(
+          (it) =>
+            !trackedTitles.has(normalizeTitle(it.title)) &&
+            (!it.romajiTitle || !trackedTitles.has(normalizeTitle(it.romajiTitle)))
+        );
+        setItems(filtered);
+        setPage(1);
+        setHasNextPage(false);
+        setError(null);
+        return;
+      }
+
       const data = await api.getDiscover({ category: cat, genre: g, page: targetPage });
       if (reqId !== requestIdRef.current) return;
 
@@ -123,7 +160,7 @@ export default function Discover({ libraryItems = [], onCompareTitle }) {
         setLoadingMore(false);
       }
     }
-  }, []);
+  }, [seedTitles, trackedTitles]);
 
   useEffect(() => {
     fetchPage({ cat: category, g: genre, targetPage: 1, append: false });
@@ -181,26 +218,41 @@ export default function Discover({ libraryItems = [], onCompareTitle }) {
         })}
       </div>
 
-      {/* Filtres par genre */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {GENRES.map((g) => {
-          const active = genre === g.key;
-          return (
-            <button
-              key={g.key || 'all'}
-              type="button"
-              onClick={() => setGenre(g.key)}
-              className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
-                active
-                  ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-200'
-                  : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
-              }`}
-            >
-              {g.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* Bandeau explicatif "Pour toi" OU Filtres par genre */}
+      {category === 'for_you' ? (
+        <div className="rounded-xl border border-indigo-500/30 bg-indigo-950/25 px-3.5 py-2.5 text-xs text-indigo-200">
+          {seedTitles.length > 0 ? (
+            <>
+              Recommandations générées à partir de tes séries favorites / mieux notées :{' '}
+              <strong>{seedTitles.join(' · ')}</strong> (œuvres déjà suivies masquées).
+            </>
+          ) : (
+            <>
+              Ajoute quelques séries en favoris ⭐ ou note-les pour débloquer tes recommandations personnalisées !
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {GENRES.map((g) => {
+            const active = genre === g.key;
+            return (
+              <button
+                key={g.key || 'all'}
+                type="button"
+                onClick={() => setGenre(g.key)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                  active
+                    ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-200'
+                    : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                }`}
+              >
+                {g.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Erreur */}
       {error && (
@@ -334,6 +386,12 @@ export default function Discover({ libraryItems = [], onCompareTitle }) {
                         {item.year && <span>{item.year}</span>}
                         {item.chapters && <span>· {item.chapters} ch.</span>}
                       </div>
+
+                      {Array.isArray(item.recommendedBecause) && item.recommendedBecause.length > 0 && (
+                        <p className="truncate text-[10px] font-medium text-indigo-300">
+                          Similaire à {item.recommendedBecause[0]}
+                        </p>
+                      )}
 
                       {Array.isArray(item.genres) && item.genres.length > 0 && (
                         <div className="flex flex-wrap gap-1 pt-0.5">

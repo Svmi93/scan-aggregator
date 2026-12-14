@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
   BookOpen,
   Calendar,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Loader2,
   Play,
@@ -148,6 +150,7 @@ export default function MangaDetail({
   onUpdateMeta,
   onSetManualChapter,
   onSwitchSource,
+  onCompareTitle,
   onMangaUpdated,
 }) {
   const [chapters, setChapters] = useState([]);
@@ -178,6 +181,7 @@ export default function MangaDetail({
   const [downloadProgress, setDownloadProgress] = useState(null); // { label, done, total }
   const [offlineError, setOfflineError] = useState(null);
   const [ambientColor, setAmbientColor] = useState(null);
+  const relationsScrollRef = useRef(null);
   const [metadata, setMetadata] = useState(() =>
     manga.publication_status
       ? {
@@ -1196,6 +1200,97 @@ export default function MangaDetail({
                 ))}
               </div>
             )}
+          </div>
+        </section>
+      )}
+
+      {/* Suites, Préquelles & Spin-offs automatiques (via relations AniList) */}
+      {Array.isArray(metadata?.relations) && metadata.relations.length > 0 && (
+        <section className="space-y-2.5 rounded-2xl border border-zinc-800/90 bg-zinc-900/40 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="inline-flex items-center gap-1.5 text-sm font-bold text-zinc-100">
+              <Sparkles className="h-4 w-4 text-indigo-400" />
+              Dans le même univers (Suites & Spin-offs)
+            </h3>
+            <div className="flex items-center gap-1.5">
+              <span className="hidden text-[11px] text-zinc-500 sm:inline">
+                {metadata.relations.length} œuvre{metadata.relations.length > 1 ? 's' : ''} liée
+                {metadata.relations.length > 1 ? 's' : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  relationsScrollRef.current?.scrollBy({ left: -300, behavior: 'smooth' })
+                }
+                aria-label="Défiler à gauche"
+                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-zinc-300 transition hover:border-indigo-500/60 hover:text-white"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  relationsScrollRef.current?.scrollBy({ left: 300, behavior: 'smooth' })
+                }
+                aria-label="Défiler à droite"
+                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-zinc-300 transition hover:border-indigo-500/60 hover:text-white"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            ref={relationsScrollRef}
+            className="flex gap-3 overflow-x-auto pb-2 scroll-smooth"
+          >
+            {metadata.relations.map((rel) => (
+              <div
+                key={`${rel.relationType}-${rel.id}`}
+                className="flex w-64 shrink-0 items-center gap-3 rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-2.5 transition hover:border-indigo-500/50"
+              >
+                <div className="h-16 w-12 shrink-0 overflow-hidden rounded-lg bg-zinc-800">
+                  {rel.cover ? (
+                    <img
+                      src={rel.cover}
+                      alt={rel.title}
+                      loading="lazy"
+                      decoding="async"
+                      className="img-fade-in h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                      <BookOpen className="h-5 w-5" />
+                    </div>
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <span
+                    className={`inline-block rounded px-1.5 py-0.2 text-[10px] font-bold uppercase tracking-wide ${
+                      rel.relationType === 'SEQUEL'
+                        ? 'bg-emerald-500/15 text-emerald-300'
+                        : 'bg-indigo-500/15 text-indigo-300'
+                    }`}
+                  >
+                    {rel.relationLabel}
+                  </span>
+                  <p className="line-clamp-2 text-xs font-semibold leading-snug text-zinc-100">
+                    {rel.title}
+                  </p>
+                  {onCompareTitle && (
+                    <button
+                      type="button"
+                      onClick={() => onCompareTitle(rel.title)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-400 hover:text-indigo-300"
+                    >
+                      <Search className="h-3 w-3" />
+                      Comparer les sources
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       )}

@@ -13,6 +13,7 @@ import {
   getReadingHistory,
   recordReadingHistory,
   clearReadingHistory,
+  getReadingActivity,
 } from '../db/database.js';
 import { getSourceByName, getChaptersFromSource } from '../sources/index.js';
 import { runWithConcurrency } from '../utils/http.js';
@@ -149,6 +150,19 @@ router.post('/refresh', async (_req, res, next) => {
       updated,
       errors,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/library/activity
+ */
+router.get('/activity', async (req, res, next) => {
+  try {
+    const days = Number.parseInt(req.query.days || '84', 10) || 84;
+    const activity = await getReadingActivity(days);
+    res.json(activity);
   } catch (err) {
     next(err);
   }

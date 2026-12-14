@@ -1,7 +1,80 @@
-import { useMemo } from 'react';
-import { BarChart3, BookOpen, Flame, Star, Tag, Trophy, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Award, BarChart3, BookOpen, Clock, Flame, Star, Tag, Trophy, X } from 'lucide-react';
+import { api } from '../api/client.js';
+
+const READER_RANKS = [
+  { min: 0, title: 'Chasseur Rang E', color: 'text-zinc-300' },
+  { min: 50, title: 'Chasseur Rang D', color: 'text-sky-400' },
+  { min: 150, title: 'Chasseur Rang C', color: 'text-emerald-400' },
+  { min: 400, title: 'Chasseur Rang B', color: 'text-indigo-400' },
+  { min: 1000, title: 'Chasseur Rang A', color: 'text-violet-400' },
+  { min: 2500, title: 'Chasseur Rang S', color: 'text-amber-400' },
+  { min: 5000, title: 'Monarque des Scans', color: 'text-rose-400' },
+];
+
+function getReaderRank(chaptersRead) {
+  let currentIdx = 0;
+  for (let i = 0; i < READER_RANKS.length; i++) {
+    if (chaptersRead >= READER_RANKS[i].min) currentIdx = i;
+  }
+  const current = READER_RANKS[currentIdx];
+  const next = READER_RANKS[currentIdx + 1] || null;
+  const pct = next
+    ? Math.min(100, Math.round(((chaptersRead - current.min) / (next.min - current.min)) * 100))
+    : 100;
+  return { current, next, pct };
+}
+
+function buildEmptyDaily(days = 84) {
+  const today = new Date();
+  const out = [];
+  for (let offset = days - 1; offset >= 0; offset--) {
+    const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - offset));
+    out.push({ day: d.toISOString().slice(0, 10), count: 0 });
+  }
+  return out;
+}
+
+function formatCatchupDuration(unreadChapters) {
+  const mins = Math.max(0, Math.round(unreadChapters * 3));
+  if (mins === 0) return 'À jour !';
+  if (mins < 60) return `~${mins} min`;
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `~${h} h ${rem} min` : `~${h} h`;
+}
+
+function getHeatColor(count) {
+  if (!count || count <= 0) return 'bg-zinc-800/80';
+  if (count === 1) return 'bg-emerald-500/35';
+  if (count <= 3) return 'bg-emerald-500/60';
+  if (count <= 6) return 'bg-emerald-500/85';
+  return 'bg-emerald-400';
+}
 
 export default function StatsModal({ open, items = [], onClose, onOpenManga }) {
+  const [activity, setActivity] = useState(() => ({
+    days: 84,
+    currentStreak: 0,
+    longestStreak: 0,
+    activeDays: 0,
+    daily: buildEmptyDaily(84),
+  }));
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    api
+      .getActivity(84)
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.daily)) setActivity(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
   const analytics = useMemo(() => {
     const total = items.length;
     let reading = 0;
@@ -9,6 +82,7 @@ export default function StatsModal({ open, items = [], onClose, onOpenManga }) {
     let plan = 0;
     let favorites = 0;
     let chaptersRead = 0;
+    let totalUnreadChapters = 0;
     let ratedCount = 0;
     let ratingSum = 0;
 
@@ -21,7 +95,12 @@ export default function StatsModal({ open, items = [], onClose, onOpenManga }) {
       else plan++;
 
       if (item.is_favorite) favorites++;
-      chaptersRead += Math.floor(Number(item.last_read_chapter) || 0);
+      const lastRead = Math.floor(Number(item.last_read_chapter) || 0);
+      const latest = Math.floor(Number(item.latest_available_chapter) || 0);
+      chaptersRead += lastRead;
+      if (item.status !== 'COMPLETED' && latest > lastRead) {
+        totalUnreadChapters += latest - lastRead;
+      }
 
       const r = Number(item.rating) || 0;
       if (r > 0) {
@@ -68,6 +147,7 @@ export default function StatsModal({ open, items = [], onClose, onOpenManga }) {
       plan,
       favorites,
       chaptersRead,
+      totalUnreadChapters,
       avgRating,
       ratedCount,
       sources,
@@ -78,6 +158,20 @@ export default function StatsModal({ open, items = [], onClose, onOpenManga }) {
       planPct: total > 0 ? (plan / total) * 100 : 0,
     };
   }, [items]);
+
+  const rank = useMemo(() => getReaderRank(analytics.chaptersRead), [analytics.chaptersRead]);
+
+  const badges = useMemo(() => {
+    const list = [];
+    if (analytics.chaptersRead >= 100) list.push('Centurion (100+ ch.)');
+    if (analytics.chaptersRead >= 500) list.push('Dévoreur (500+ ch.)');
+    if (analytics.chaptersRead >= 1000) list.push('Légende (1 000+ ch.)');
+    if (analytics.completed >= 1) list.push('Finisseur');
+    if (analytics.favorites >= 3) list.push('Coups de cœur');
+    if (analytics.total >= 10) list.push('Collectionneur (10+)');
+    if ((activity?.longestStreak || 0) >= 3) list.push(`Assidu (${activity.longestStreak}j)`);
+    return list;
+  }, [analytics, activity]);
 
   if (!open) return null;
 
@@ -117,6 +211,53 @@ export default function StatsModal({ open, items = [], onClose, onOpenManga }) {
 
         {/* Contenu */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
+          {/* Rang de lecteur & Succès (Gamification) */}
+          <div className="space-y-2.5 rounded-xl border border-indigo-500/35 bg-indigo-950/25 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Award className={`h-5 w-5 ${rank.current.color}`} />
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Ton rang lecteur
+                  </p>
+                  <p className={`text-sm font-bold ${rank.current.color}`}>{rank.current.title}</p>
+                </div>
+              </div>
+              {rank.next ? (
+                <span className="text-[11px] text-zinc-400">
+                  Prochain rang ({rank.next.title}) :{' '}
+                  <strong className="text-zinc-200">
+                    {Math.max(0, rank.next.min - analytics.chaptersRead).toLocaleString('fr-FR')} ch.
+                  </strong>
+                </span>
+              ) : (
+                <span className="rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-bold text-rose-300">
+                  Rang maximum atteint !
+                </span>
+              )}
+            </div>
+
+            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800/90">
+              <div
+                className="h-full rounded-full bg-indigo-500 transition-all"
+                style={{ width: `${rank.pct}%` }}
+              />
+            </div>
+
+            {badges.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {badges.map((b) => (
+                  <span
+                    key={b}
+                    className="rounded-full border border-indigo-500/35 bg-indigo-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-200"
+                  >
+                    🏅 {b}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* 4 KPI */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3">
@@ -154,6 +295,73 @@ export default function StatsModal({ open, items = [], onClose, onOpenManga }) {
                 {analytics.avgRating ? `${analytics.avgRating}/5` : '—'}
               </p>
             </div>
+          </div>
+
+          {/* Série de lecture (Streak 🔥) + Temps estimé de rattrapage + Heatmap GitHub 12 semaines */}
+          <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">
+                <div>
+                  <p className="text-[11px] font-medium text-zinc-400">Série en cours</p>
+                  <p className="mt-0.5 text-lg font-bold text-zinc-100">
+                    {activity ? `${activity.currentStreak} j` : '—'}
+                    {activity?.longestStreak > 0 && (
+                      <span className="ml-1.5 text-[11px] font-normal text-zinc-500">
+                        (record : {activity.longestStreak} j)
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <Flame
+                  className={`h-6 w-6 ${
+                    activity?.currentStreak > 0 ? 'text-amber-400' : 'text-zinc-600'
+                  }`}
+                />
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3.5 py-2.5">
+                <div>
+                  <p className="text-[11px] font-medium text-zinc-400">
+                    Temps estimé à rattraper ({analytics.totalUnreadChapters} ch.)
+                  </p>
+                  <p className="mt-0.5 text-lg font-bold text-indigo-300">
+                    {formatCatchupDuration(analytics.totalUnreadChapters)}
+                  </p>
+                </div>
+                <Clock className="h-5 w-5 text-indigo-400" />
+              </div>
+            </div>
+
+            {Array.isArray(activity?.daily) && activity.daily.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-zinc-200">
+                    Activité des 12 dernières semaines ({activity.activeDays} jour
+                    {activity.activeDays > 1 ? 's' : ''} actif{activity.activeDays > 1 ? 's' : ''})
+                  </span>
+                  <div className="flex items-center gap-1 text-[10px] text-zinc-500">
+                    <span>Moins</span>
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-zinc-800/80" />
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-emerald-500/35" />
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-emerald-500/70" />
+                    <span className="h-2.5 w-2.5 rounded-[3px] bg-emerald-400" />
+                    <span>Plus</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-flow-col grid-rows-7 gap-1 overflow-x-auto pb-1">
+                  {activity.daily.map((d) => (
+                    <span
+                      key={d.day}
+                      title={`${d.day} : ${d.count} chapitre${d.count > 1 ? 's' : ''} lu${d.count > 1 ? 's' : ''}`}
+                      className={`h-3 w-3 rounded-[3px] transition-transform hover:scale-125 ${getHeatColor(
+                        d.count
+                      )}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Barre segmentée par statut */}

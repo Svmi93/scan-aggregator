@@ -6,7 +6,12 @@ import {
   getChaptersFromSource,
   getPagesFromSource,
 } from '../sources/index.js';
-import { lookupMangaMetadata, fetchDiscoverCatalog, translateTextToFrench } from '../utils/metadata.js';
+import {
+  lookupMangaMetadata,
+  fetchDiscoverCatalog,
+  translateTextToFrench,
+  fetchPersonalizedRecommendations,
+} from '../utils/metadata.js';
 import {
   DEFAULT_DOMAINS,
   getAllSourceDomains,
@@ -141,6 +146,24 @@ router.get('/discover', async (req, res) => {
     res.json(catalog);
   } catch (err) {
     res.status(502).json({ error: err.message || 'Impossible de charger le catalogue Découvrir.' });
+  }
+});
+
+/**
+ * POST /api/recommendations
+ * Recommandations personnalisées AniList basées sur les favoris / mieux notés.
+ */
+router.post('/recommendations', async (req, res) => {
+  const titles = Array.isArray(req.body?.titles) ? req.body.titles : [];
+  if (titles.length === 0) {
+    return res.json({ seeds: [], items: [] });
+  }
+
+  try {
+    const result = await fetchPersonalizedRecommendations(titles);
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Impossible de charger les recommandations.' });
   }
 });
 

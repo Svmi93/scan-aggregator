@@ -19,6 +19,11 @@ import {
   Pause,
   WifiOff,
   Trash2,
+  Maximize2,
+  Minimize2,
+  ZoomIn,
+  ZoomOut,
+  Download,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 import { getOfflineChapter, deleteOfflineChapter } from '../utils/offlineCache.js';
@@ -204,6 +209,11 @@ export default function Reader({
     () => readPref('scan-offline-autodelete', 'true') !== 'false'
   );
   const [isOfflineChapter, setIsOfflineChapter] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
+  const [zoomOrigin, setZoomOrigin] = useState('50% 40%');
+  const [downloadingPage, setDownloadingPage] = useState(false);
+  const lastTapRef = useRef(0);
 
   const pageNodesRef = useRef(new Map());
   const preloadedChapterUrlsRef = useRef(new Set());
@@ -797,7 +807,76 @@ export default function Reader({
     }
   }, [isPagedMode, pages.length, currentPage, pageStep, hasPrev, goToChapterIndex, activeIndex]);
 
-  // 7. Raccourcis clavier (adaptés au mode Webtoon vs Page / Sens Manga)
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  const toggleZoomAtPoint = useCallback((clientX, clientY, targetEl) => {
+    setZoomed((prev) => {
+      if (prev) return false;
+      if (targetEl && Number.isFinite(clientX) && Number.isFinite(clientY)) {
+        const rect = targetEl.getBoundingClientRect();
+        const xPct = Math.min(85, Math.max(15, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
+        const yPct = Math.min(85, Math.max(15, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
+        setZoomOrigin(`${Math.round(xPct)}% ${Math.round(yPct)}%`);
+      } else {
+        setZoomOrigin('50% 40%');
+      }
+      return true;
+    });
+  }, []);
+
+  const handleDownloadCurrentPage = useCallback(async () => {
+    if (downloadingPage || pages.length === 0) return;
+    const rawUrl = pages[Math.min(Math.max(0, currentPage - 1), pages.length - 1)];
+    if (!rawUrl) return;
+
+    setDownloadingPage(true);
+    try {
+      const src = rawUrl.startsWith('blob:') ? rawUrl : api.getProxyUrl(rawUrl, referer);
+      const res = await fetch(src, { credentials: 'same-origin' });
+      const blob = await res.blob();
+      const ext = blob.type?.includes('png') ? 'png' : blob.type?.includes('webp') ? 'webp' : 'jpg';
+      const slug = String(manga.title || 'scan')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')
+        .slice(0, 40);
+      const chNum = activeChapter?.number ?? 0;
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `${slug}-ch${chNum}-p${currentPage}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+      setResumeToast(`Planche ${currentPage} téléchargée`);
+    } catch {
+      setResumeToast('Impossible de télécharger cette planche');
+    } finally {
+      setDownloadingPage(false);
+    }
+  }, [downloadingPage, pages, currentPage, referer, manga.title, activeChapter]);
+
+  // Réinitialise le zoom quand on change de page (en mode paginé) ou de chapitre
+  useEffect(() => {
+    setZoomed(false);
+  }, [activeChapter?.url, currentPage]);
+
+  // 7. Raccourcis clavier (adaptés au mode Webtoon vs Page / Sens Manga + Espace + Plein écran F)
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = e.target?.tagName;
@@ -819,8 +898,23 @@ export default function Reader({
         } else if (hasNext) {
           goToChapterIndex(activeIndex + 1);
         }
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        if (isPagedMode) {
+          if (e.shiftKey) goPrevPage();
+          else goNextPage();
+        } else if (!e.shiftKey && scrollPercent >= 98 && hasNext) {
+          goToChapterIndex(activeIndex + 1);
+        } else {
+          const delta = Math.round(window.innerHeight * 0.82) * (e.shiftKey ? -1 : 1);
+          window.scrollBy({ top: delta, behavior: 'smooth' });
+        }
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        toggleFullscreen();
       } else if (e.key === 'Escape') {
-        if (showSettings) setShowSettings(false);
+        if (zoomed) setZoomed(false);
+        else if (showSettings) setShowSettings(false);
         else if (showDrawer) setShowDrawer(false);
         else onBack();
       }
@@ -836,7 +930,10 @@ export default function Reader({
     hasPrev,
     hasNext,
     activeIndex,
+    scrollPercent,
     goToChapterIndex,
+    toggleFullscreen,
+    zoomed,
     showDrawer,
     showSettings,
     onBack,
@@ -991,6 +1088,57 @@ export default function Reader({
                 <span className="hidden md:inline">{autoScroll ? 'Pause' : 'Auto'}</span>
               </button>
             )}
+
+            {pages.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => toggleZoomAtPoint(null, null, null)}
+                  title={zoomed ? 'Réinitialiser le zoom (1×)' : 'Zoom rapide (1.8×) ou double-clic'}
+                  aria-label={zoomed ? 'Dézoomer' : 'Zoomer'}
+                  className={`hidden rounded-lg border p-1.5 transition sm:inline-flex ${
+                    zoomed
+                      ? 'border-indigo-500 bg-indigo-600 text-white'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                  }`}
+                >
+                  {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={downloadingPage}
+                  onClick={handleDownloadCurrentPage}
+                  title={`Télécharger la planche ${currentPage}`}
+                  aria-label="Télécharger cette planche"
+                  className="hidden rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40 sm:inline-flex"
+                >
+                  {downloadingPage ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Download className="h-4 w-4" />
+                  )}
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              title={isFullscreen ? 'Quitter le plein écran (F)' : 'Plein écran (F)'}
+              aria-label={isFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+              className={`rounded-lg border p-1.5 transition ${
+                isFullscreen
+                  ? 'border-indigo-500 bg-indigo-600 text-white'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+              }`}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
+            </button>
 
             <button
               type="button"
@@ -1207,22 +1355,36 @@ export default function Reader({
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !autoDeleteOffline;
-                  setAutoDeleteOffline(next);
-                  writePref('scan-offline-autodelete', next);
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
-                  autoDeleteOffline
-                    ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <Trash2 className="h-3 w-3" />
-                Auto-suppression hors-ligne une fois lu : {autoDeleteOffline ? 'ON' : 'OFF'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {pages.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={downloadingPage}
+                    onClick={handleDownloadCurrentPage}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 transition hover:border-indigo-500/60 hover:text-white sm:hidden"
+                  >
+                    <Download className="h-3 w-3" />
+                    Sauver planche {currentPage}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoDeleteOffline;
+                    setAutoDeleteOffline(next);
+                    writePref('scan-offline-autodelete', next);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                    autoDeleteOffline
+                      ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Auto-suppression hors-ligne une fois lu : {autoDeleteOffline ? 'ON' : 'OFF'}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1357,9 +1519,24 @@ export default function Reader({
         /* Mode 1 Page ou 2 Pages (Manga classique) */
         <main
           onClick={handlePagedCanvasClick}
-          className="flex min-h-screen cursor-pointer flex-col items-center justify-center px-2 pb-16 pt-14"
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            toggleZoomAtPoint(e.clientX, e.clientY, e.currentTarget);
+          }}
+          onTouchEnd={(e) => {
+            const now = Date.now();
+            if (now - lastTapRef.current < 280) {
+              const t = e.changedTouches?.[0];
+              if (t) toggleZoomAtPoint(t.clientX, t.clientY, e.currentTarget);
+            }
+            lastTapRef.current = now;
+          }}
+          className="flex min-h-screen cursor-pointer flex-col items-center justify-center overflow-hidden px-2 pb-16 pt-14"
         >
-          <div className="flex max-w-full items-center justify-center gap-1">
+          <div
+            className="flex max-w-full items-center justify-center gap-1 transition-transform duration-200 ease-out"
+            style={zoomed ? { transform: 'scale(1.8)', transformOrigin: zoomOrigin } : undefined}
+          >
             {visiblePagedIndices.map((idx) => (
               <ReaderImage
                 key={`${activeChapter?.url}-${idx}`}
@@ -1372,7 +1549,7 @@ export default function Reader({
             ))}
           </div>
           <p className="mt-2 text-[11px] text-zinc-600">
-            Clic {mangaRtl ? 'gauche = suivante · droite = précédente' : 'droite = suivante · gauche = précédente'} · centre = barres
+            Clic {mangaRtl ? 'gauche = suivante · droite = précédente' : 'droite = suivante · gauche = précédente'} · double-tap = zoom · F = plein écran
           </p>
         </main>
       ) : (
@@ -1386,10 +1563,25 @@ export default function Reader({
             if (showSettings) setShowSettings(false);
             else setShowHud((v) => !v);
           }}
-          className="mx-auto min-h-screen cursor-pointer pb-24 pt-14"
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            toggleZoomAtPoint(e.clientX, e.clientY, e.currentTarget);
+          }}
+          onTouchEnd={(e) => {
+            const now = Date.now();
+            if (now - lastTapRef.current < 280) {
+              const t = e.changedTouches?.[0];
+              if (t) toggleZoomAtPoint(t.clientX, t.clientY, e.currentTarget);
+            }
+            lastTapRef.current = now;
+          }}
+          className="mx-auto min-h-screen cursor-pointer overflow-x-clip pb-24 pt-14"
           style={{ maxWidth: activeWidth.maxWidth }}
         >
-          <div className="flex flex-col gap-0">
+          <div
+            className="flex flex-col gap-0 transition-transform duration-200 ease-out"
+            style={zoomed ? { transform: 'scale(1.75)', transformOrigin: zoomOrigin } : undefined}
+          >
             {pages.map((url, idx) => (
               <ReaderImage
                 key={`${activeChapter?.url}-${idx}`}

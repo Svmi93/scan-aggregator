@@ -780,6 +780,7 @@ export default function App() {
             onDelete={handleDelete}
             onGoToSearch={() => setView('search')}
             onGoToDiscover={() => setView('discover')}
+            onOpenStats={() => setShowStatsModal(true)}
           />
         )}
 
@@ -817,6 +818,7 @@ export default function App() {
             onToggleFavorite={handleToggleFavorite}
             onUpdateMeta={handleUpdateMeta}
             onSwitchSource={handleSwitchSource}
+            onCompareTitle={handleCompareFromDiscover}
             onMangaUpdated={upsertLocalLibraryItem}
           />
         )}

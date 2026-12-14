@@ -23,6 +23,20 @@ const translateCache = new TTLCache({
   defaultTtlMs: 12 * 60 * 60 * 1000, // 12 heures
 });
 
+const recsCache = new TTLCache({
+  maxEntries: 40,
+  defaultTtlMs: 30 * 60 * 1000, // 30 minutes
+});
+
+const RELATION_FR = {
+  SEQUEL: 'Suite',
+  PREQUEL: 'Préquelle',
+  SIDE_STORY: 'Histoire parallèle',
+  SPIN_OFF: 'Spin-off',
+  ALTERNATIVE: 'Alternative',
+  PARENT: 'Œuvre principale',
+};
+
 const GENRE_FR = {
   Action: 'Action',
   Adventure: 'Aventure',
@@ -68,6 +82,65 @@ query ($search: String) {
         native
       }
       synonyms
+      relations {
+        edges {
+          relationType(version: 2)
+          node {
+            id
+            type
+            format
+            status
+            title {
+              english
+              romaji
+            }
+            coverImage {
+              large
+              medium
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const ANILIST_RECS_QUERY = `
+query ($search: String) {
+  Media(search: $search, type: MANGA, sort: SEARCH_MATCH) {
+    id
+    title {
+      english
+      romaji
+    }
+    recommendations(perPage: 10, sort: RATING_DESC) {
+      nodes {
+        rating
+        mediaRecommendation {
+          id
+          type
+          format
+          isAdult
+          status
+          chapters
+          averageScore
+          countryOfOrigin
+          genres
+          siteUrl
+          startDate {
+            year
+          }
+          coverImage {
+            large
+            extraLarge
+          }
+          title {
+            english
+            romaji
+          }
+        }
+      }
     }
   }
 }
@@ -224,6 +297,25 @@ async function fetchFromAniList(title, queryNorm) {
 
   if (!best || bestScore < 45) return null;
 
+  const relations = Array.isArray(best.relations?.edges)
+    ? best.relations.edges
+        .filter(
+          (edge) =>
+            edge?.node?.type === 'MANGA' &&
+            edge?.node?.format !== 'NOVEL' &&
+            RELATION_FR[edge.relationType]
+        )
+        .map((edge) => ({
+          id: edge.node.id,
+          relationType: edge.relationType,
+          relationLabel: RELATION_FR[edge.relationType],
+          title: edge.node.title?.english || edge.node.title?.romaji || 'Sans titre',
+          cover: edge.node.coverImage?.large || edge.node.coverImage?.medium || null,
+          status: edge.node.status || null,
+        }))
+        .slice(0, 6)
+    : [];
+
   return {
     found: true,
     provider: 'AniList',
@@ -238,6 +330,7 @@ async function fetchFromAniList(title, queryNorm) {
     bannerImage: best.bannerImage || null,
     genres: translateGenres(best.genres),
     description: cleanDescription(best.description),
+    relations,
     siteUrl: best.siteUrl || null,
     malUrl: best.idMal ? `https://myanimelist.net/manga/${best.idMal}` : null,
   };
@@ -683,4 +776,97 @@ export async function translateTextToFrench(rawText) {
   const translated = translatedParts.join(' ').trim();
   translateCache.set(clean, translated);
   return { translated, cached: false };
+}
+
+/**
+ * Génère des recommandations personnalisées via AniList à partir des séries favorites / mieux notées.
+ */
+export async function fetchPersonalizedRecommendations(seedTitles = []) {
+  const seeds = Array.from(
+    new Set(
+      (Array.isArray(seedTitles) ? seedTitles : [])
+        .map((t) => String(t || '').trim())
+        .filter((t) => t.length >= 2)
+    )
+  ).slice(0, 4);
+
+  if (seeds.length === 0) {
+    return { seeds: [], items: [] };
+  }
+
+  const cacheKey = seeds.map((s) => normalize(s)).sort().join('||');
+  const cached = recsCache.get(cacheKey);
+  if (cached) {
+    return { ...cached, cached: true };
+  }
+
+  const seedNorms = new Set(seeds.map((s) => normalize(s)));
+  const recMap = new Map();
+
+  await Promise.allSettled(
+    seeds.map(async (seedTitle) => {
+      const { data } = await httpClient.post(
+        'https://graphql.anilist.co',
+        {
+          query: ANILIST_RECS_QUERY,
+          variables: { search: seedTitle },
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          timeout: 7000,
+        }
+      );
+
+      const media = data?.data?.Media;
+      const nodes = Array.isArray(media?.recommendations?.nodes)
+        ? media.recommendations.nodes
+        : [];
+      const sourceLabel = media?.title?.english || media?.title?.romaji || seedTitle;
+
+      for (const node of nodes) {
+        const m = node?.mediaRecommendation;
+        if (!m || m.type !== 'MANGA' || m.format === 'NOVEL' || m.isAdult) continue;
+        const recTitle = m.title?.english || m.title?.romaji;
+        if (!recTitle) continue;
+        if (seedNorms.has(normalize(recTitle))) continue;
+
+        const existing = recMap.get(m.id);
+        const recWeight = Math.max(1, Number(node.rating) || 1);
+        if (existing) {
+          existing._score += recWeight + 25;
+          if (!existing.recommendedBecause.includes(sourceLabel)) {
+            existing.recommendedBecause.push(sourceLabel);
+          }
+        } else {
+          recMap.set(m.id, {
+            id: m.id,
+            title: recTitle,
+            romajiTitle: m.title?.romaji || null,
+            cover: m.coverImage?.extraLarge || m.coverImage?.large || null,
+            status: m.status || null,
+            chapters: Number.isInteger(m.chapters) ? m.chapters : null,
+            averageScore: Number.isFinite(m.averageScore) ? m.averageScore : null,
+            countryOfOrigin: m.countryOfOrigin || null,
+            year: m.startDate?.year || null,
+            genres: translateGenres(m.genres),
+            siteUrl: m.siteUrl || null,
+            recommendedBecause: [sourceLabel],
+            _score: recWeight + (Number(m.averageScore) || 0) * 0.2,
+          });
+        }
+      }
+    })
+  );
+
+  const items = Array.from(recMap.values())
+    .sort((a, b) => b._score - a._score)
+    .slice(0, 20)
+    .map(({ _score, ...rest }) => rest);
+
+  const payload = { seeds, items };
+  recsCache.set(cacheKey, payload);
+  return { ...payload, cached: false };
 }
