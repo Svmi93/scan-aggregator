@@ -1,0 +1,9 @@
+node_modules/
+frontend/dist/
+backend/db/*.sqlite
+backend/db/*.sqlite-wal
+backend/db/*.sqlite-shm
+backend/config/domains.json
+.env
+.DS_Store
+Thumbs.db

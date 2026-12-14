@@ -1,0 +1,200 @@
+import { Router } from 'express';
+import {
+  listSources,
+  getSourceByName,
+  searchAllSources,
+  getChaptersFromSource,
+  getPagesFromSource,
+} from '../sources/index.js';
+import { lookupMangaMetadata } from '../utils/metadata.js';
+import {
+  DEFAULT_DOMAINS,
+  getAllSourceDomains,
+  setSourceDomains,
+  resetSourceDomains,
+} from '../config/domains.js';
+import { searchCache, chaptersCache, pagesCache } from '../utils/cache.js';
+import { migrateSourceUrls } from '../db/database.js';
+
+const router = Router();
+
+/**
+ * GET /api/sources
+ * Liste les sources actives configurées dans le backend.
+ */
+router.get('/sources', (_req, res) => {
+  res.json({ sources: listSources() });
+});
+
+/**
+ * GET /api/search?q=...
+ * Recherche comparative en parallèle sur toutes les sources actives.
+ */
+router.get('/search', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) {
+    return res.status(400).json({ error: 'Veuillez saisir au moins 2 caractères.' });
+  }
+
+  try {
+    const data = await searchAllSources(q);
+    res.json(data);
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Erreur lors de la recherche multi-sources.' });
+  }
+});
+
+/**
+ * GET /api/chapters?source=...&mangaUrl=...
+ * Récupère la liste ordonnée des chapitres depuis la source sélectionnée (avec cache TTL).
+ */
+router.get('/chapters', async (req, res) => {
+  const sourceName = String(req.query.source || '').trim();
+  const mangaUrl = String(req.query.mangaUrl || '').trim();
+  const bypassCache = req.query.refresh === 'true';
+
+  if (!sourceName || !mangaUrl) {
+    return res.status(400).json({ error: 'Les paramètres "source" et "mangaUrl" sont obligatoires.' });
+  }
+
+  const source = getSourceByName(sourceName);
+  if (!source) {
+    return res.status(404).json({ error: `Source inconnue : ${sourceName}` });
+  }
+
+  try {
+    const chapters = await getChaptersFromSource(source.name, mangaUrl, { bypassCache });
+    res.json({
+      source: source.name,
+      referer: source.baseUrl,
+      mangaUrl,
+      total: chapters.length,
+      chapters,
+    });
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Impossible de récupérer les chapitres.' });
+  }
+});
+
+/**
+ * GET /api/pages?source=...&chapterUrl=...
+ * Récupère la liste des URLs d'images brutes d'un chapitre (avec cache TTL).
+ */
+router.get('/pages', async (req, res) => {
+  const sourceName = String(req.query.source || '').trim();
+  const chapterUrl = String(req.query.chapterUrl || '').trim();
+
+  if (!sourceName || !chapterUrl) {
+    return res.status(400).json({ error: 'Les paramètres "source" et "chapterUrl" sont obligatoires.' });
+  }
+
+  const source = getSourceByName(sourceName);
+  if (!source) {
+    return res.status(404).json({ error: `Source inconnue : ${sourceName}` });
+  }
+
+  try {
+    const pages = await getPagesFromSource(source.name, chapterUrl);
+    res.json({
+      source: source.name,
+      referer: source.baseUrl,
+      chapterUrl,
+      total: pages.length,
+      pages,
+    });
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Impossible de récupérer les planches du chapitre.' });
+  }
+});
+
+/**
+ * GET /api/metadata?title=...
+ * Récupère le statut officiel (Terminé / En cours / En pause / Annulé) via AniList + fallback MyAnimeList.
+ */
+router.get('/metadata', async (req, res) => {
+  const title = String(req.query.title || '').trim();
+  if (title.length < 2) {
+    return res.status(400).json({ error: 'Le paramètre "title" est obligatoire.' });
+  }
+
+  try {
+    const metadata = await lookupMangaMetadata(title);
+    res.json(metadata);
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Impossible de récupérer les métadonnées officielles.' });
+  }
+});
+
+/**
+ * GET /api/domains
+ * Retourne les domaines actifs et par défaut des sources.
+ */
+router.get('/domains', (_req, res) => {
+  res.json({
+    domains: getAllSourceDomains(),
+    defaults: DEFAULT_DOMAINS,
+  });
+});
+
+/**
+ * PUT /api/domains
+ * Met à jour les domaines des sources, vide les caches et migre automatiquement
+ * les URLs déjà enregistrées dans SQLite / Turso.
+ */
+router.put('/domains', async (req, res) => {
+  const updates = req.body?.domains || req.body;
+  try {
+    const { domains, changed } = await setSourceDomains(updates);
+    let migratedCount = 0;
+
+    if (changed.length > 0) {
+      searchCache.clear();
+      chaptersCache.clear();
+      pagesCache.clear();
+
+      for (const ch of changed) {
+        migratedCount += await migrateSourceUrls(ch.sourceName, ch.newBaseUrl);
+      }
+    }
+
+    res.json({
+      domains,
+      defaults: DEFAULT_DOMAINS,
+      changed,
+      migratedCount,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Impossible de mettre à jour les domaines.' });
+  }
+});
+
+/**
+ * POST /api/domains/reset
+ * Réinitialise tous les domaines aux valeurs par défaut et migre SQLite / Turso.
+ */
+router.post('/domains/reset', async (_req, res, next) => {
+  try {
+    const { domains, changed } = await resetSourceDomains();
+    let migratedCount = 0;
+
+    if (changed.length > 0) {
+      searchCache.clear();
+      chaptersCache.clear();
+      pagesCache.clear();
+      for (const ch of changed) {
+        migratedCount += await migrateSourceUrls(ch.sourceName, ch.newBaseUrl);
+      }
+    }
+
+    res.json({
+      domains,
+      defaults: DEFAULT_DOMAINS,
+      changed,
+      migratedCount,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

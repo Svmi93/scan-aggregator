@@ -1,0 +1,603 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookMarked, Globe, Library as LibraryIcon, LogOut, Search, Smartphone } from 'lucide-react';
+import { api } from './api/client.js';
+import Library from './components/Library.jsx';
+import SearchBar from './components/SearchBar.jsx';
+import MangaDetail from './components/MangaDetail.jsx';
+import Reader from './components/Reader.jsx';
+import DomainsModal from './components/DomainsModal.jsx';
+import MobileModal from './components/MobileModal.jsx';
+import LoginScreen from './components/LoginScreen.jsx';
+
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+export default function App() {
+  const [view, setView] = useState('library'); // library | search | detail | reader
+  const [detailOrigin, setDetailOrigin] = useState('library'); // library | search
+  const [readerOrigin, setReaderOrigin] = useState('library'); // library | search | detail
+  const [libraryItems, setLibraryItems] = useState([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshSummary, setRefreshSummary] = useState(null);
+  const [lastSearch, setLastSearch] = useState(null);
+  const [detailManga, setDetailManga] = useState(null);
+  const [readerState, setReaderState] = useState(null); // { manga, mode, initialChapterUrl }
+  const [bannerError, setBannerError] = useState(null);
+  const [showDomainsModal, setShowDomainsModal] = useState(false);
+  const [showMobileModal, setShowMobileModal] = useState(false);
+  const [sourceDomains, setSourceDomains] = useState({});
+  const [authState, setAuthState] = useState({
+    checked: false,
+    authEnabled: false,
+    authenticated: true,
+  });
+  const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('scan-auto-refresh') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const autoRefreshCheckedRef = useRef(false);
+
+  const loadLibrary = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setLoadingLibrary(true);
+    try {
+      const data = await api.getLibrary();
+      setLibraryItems(data.items || []);
+      setBannerError(null);
+    } catch (err) {
+      if (err.authRequired || err.status === 401) {
+        setAuthState({ checked: true, authEnabled: true, authenticated: false });
+        return;
+      }
+      setBannerError(err.message || 'Impossible de charger la bibliothèque.');
+    } finally {
+      if (!silent) setLoadingLibrary(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    api
+      .getAuthStatus()
+      .then((st) => {
+        setAuthState({
+          checked: true,
+          authEnabled: Boolean(st.authEnabled),
+          authenticated: Boolean(st.authenticated),
+        });
+        if (st.authenticated) {
+          loadLibrary();
+          api
+            .getDomains()
+            .then((data) => setSourceDomains(data.domains || {}))
+            .catch(() => {});
+        }
+      })
+      .catch(() => {
+        setAuthState({ checked: true, authEnabled: false, authenticated: true });
+        loadLibrary();
+      });
+  }, [loadLibrary]);
+
+  const handleAuthenticated = useCallback(() => {
+    setAuthState({ checked: true, authEnabled: true, authenticated: true });
+    loadLibrary();
+    api
+      .getDomains()
+      .then((data) => setSourceDomains(data.domains || {}))
+      .catch(() => {});
+  }, [loadLibrary]);
+
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } finally {
+      setLibraryItems([]);
+      setView('library');
+      setAuthState({ checked: true, authEnabled: true, authenticated: false });
+    }
+  }, []);
+
+  // Synchro temps réel PC ↔ Mobile : recharge silencieusement la bibliothèque au retour sur l'onglet
+  useEffect(() => {
+    if (view === 'reader' || !authState.authenticated) return;
+
+    const syncOnFocus = () => {
+      if (document.visibilityState === 'visible') {
+        loadLibrary({ silent: true });
+      }
+    };
+
+    window.addEventListener('focus', syncOnFocus);
+    document.addEventListener('visibilitychange', syncOnFocus);
+    return () => {
+      window.removeEventListener('focus', syncOnFocus);
+      document.removeEventListener('visibilitychange', syncOnFocus);
+    };
+  }, [view, authState.authenticated, loadLibrary]);
+
+  const handleDomainsChanged = useCallback(
+    (newDomains) => {
+      setSourceDomains(newDomains || {});
+      setLastSearch(null);
+      loadLibrary({ silent: true });
+    },
+    [loadLibrary]
+  );
+
+  const totalUnreadSeries = useMemo(
+    () =>
+      libraryItems.filter(
+        (i) =>
+          i.status === 'READING' &&
+          Number(i.latest_available_chapter) > Number(i.last_read_chapter)
+      ).length,
+    [libraryItems]
+  );
+
+  const upsertLocalLibraryItem = useCallback((saved) => {
+    if (!saved?.id) return;
+    setLibraryItems((prev) => {
+      const exists = prev.some((i) => i.id === saved.id);
+      if (!exists) return [saved, ...prev];
+      return prev.map((i) => (i.id === saved.id ? saved : i));
+    });
+    setDetailManga((prev) =>
+      prev && (prev.id === saved.id || prev.manga_url === saved.manga_url) ? saved : prev
+    );
+    setReaderState((prev) =>
+      prev && prev.manga.id === saved.id ? { ...prev, manga: saved } : prev
+    );
+  }, []);
+
+  const ensureInLibrary = useCallback(
+    async (mangaLike, defaultStatus = 'READING') => {
+      if (mangaLike?.id) return mangaLike;
+      const saved = await api.addToLibrary({
+        title: mangaLike.title,
+        cover_url: mangaLike.cover_url || mangaLike.cover || null,
+        preferred_source: mangaLike.preferred_source || mangaLike.sourceName,
+        manga_url: mangaLike.manga_url || mangaLike.url,
+        latest_available_chapter:
+          mangaLike.latest_available_chapter ||
+          mangaLike.latestChapterNumber ||
+          mangaLike.latestTomeNumber ||
+          0,
+        status: defaultStatus,
+      });
+      upsertLocalLibraryItem(saved);
+      return saved;
+    },
+    [upsertLocalLibraryItem]
+  );
+
+  const handleRefreshLibrary = useCallback(async () => {
+    setRefreshing(true);
+    setRefreshSummary(null);
+    try {
+      const summary = await api.refreshLibrary();
+      setRefreshSummary(summary);
+      try {
+        localStorage.setItem('scan-last-auto-refresh', String(Date.now()));
+      } catch {
+        // Ignore
+      }
+      await loadLibrary({ silent: true });
+    } catch (err) {
+      setBannerError(err.message || 'Erreur lors de la vérification des sorties.');
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadLibrary]);
+
+  const handleToggleAutoRefresh = useCallback((enabled) => {
+    setAutoRefreshEnabled(enabled);
+    try {
+      localStorage.setItem('scan-auto-refresh', String(enabled));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  // Vérification silencieuse des sorties 1 fois par jour au démarrage (si activée)
+  useEffect(() => {
+    if (loadingLibrary || autoRefreshCheckedRef.current || !autoRefreshEnabled) return;
+    const hasReading = libraryItems.some((i) => i.status === 'READING');
+    if (!hasReading) return;
+
+    autoRefreshCheckedRef.current = true;
+    let lastCheck = 0;
+    try {
+      lastCheck = Number(localStorage.getItem('scan-last-auto-refresh') || '0');
+    } catch {
+      lastCheck = 0;
+    }
+
+    if (Date.now() - lastCheck < ONE_DAY_MS) return;
+
+    try {
+      localStorage.setItem('scan-last-auto-refresh', String(Date.now()));
+    } catch {
+      // Ignore
+    }
+
+    api
+      .refreshLibrary()
+      .then((summary) => {
+        if (summary?.updatedCount > 0) {
+          setRefreshSummary(summary);
+        }
+        loadLibrary({ silent: true });
+      })
+      .catch(() => {});
+  }, [loadingLibrary, autoRefreshEnabled, libraryItems, loadLibrary]);
+
+  const handleImportLibrary = useCallback(async (payload) => {
+    const result = await api.importLibrary(payload);
+    if (Array.isArray(result?.items)) {
+      setLibraryItems(result.items);
+    }
+    return result;
+  }, []);
+
+  const handleSwitchSource = useCallback(
+    async (manga, targetSource) => {
+      const newLatest =
+        targetSource.latestChapterNumber || targetSource.latestTomeNumber || 0;
+
+      if (!manga.id) {
+        setDetailManga({
+          ...manga,
+          preferred_source: targetSource.sourceName,
+          manga_url: targetSource.url,
+          cover_url: targetSource.cover || manga.cover_url,
+          latest_available_chapter: newLatest,
+        });
+        return;
+      }
+
+      try {
+        const updated = await api.updateLibraryItem(manga.id, {
+          preferred_source: targetSource.sourceName,
+          manga_url: targetSource.url,
+          cover_url: targetSource.cover || manga.cover_url,
+          latest_available_chapter: newLatest,
+        });
+        upsertLocalLibraryItem(updated);
+      } catch (err) {
+        setBannerError(err.message || 'Impossible de changer de source.');
+      }
+    },
+    [upsertLocalLibraryItem]
+  );
+
+  const handleAddToLibrary = useCallback(
+    async (sourceItem) => ensureInLibrary(sourceItem, 'PLAN_TO_READ'),
+    [ensureInLibrary]
+  );
+
+  const handleOpenDetailFromLibrary = useCallback((manga) => {
+    setDetailOrigin('library');
+    setDetailManga(manga);
+    setView('detail');
+  }, []);
+
+  const handleOpenDetailFromSearch = useCallback(
+    (sourceItem) => {
+      const existing = libraryItems.find((i) => i.manga_url === sourceItem.url);
+      setDetailOrigin('search');
+      setDetailManga(
+        existing || {
+          id: null,
+          title: sourceItem.title,
+          cover_url: sourceItem.cover || null,
+          preferred_source: sourceItem.sourceName,
+          manga_url: sourceItem.url,
+          last_read_chapter: 0,
+          last_read_chapter_url: null,
+          last_read_page: 0,
+          last_scroll_percent: 0,
+          latest_available_chapter:
+            sourceItem.latestChapterNumber || sourceItem.latestTomeNumber || 0,
+          status: 'PLAN_TO_READ',
+        }
+      );
+      setView('detail');
+    },
+    [libraryItems]
+  );
+
+  const handleReadFromSearch = useCallback(
+    async (sourceItem) => {
+      try {
+        const saved = await ensureInLibrary(sourceItem, 'READING');
+        setReaderOrigin('search');
+        setReaderState({ manga: saved, mode: 'resume', initialChapterUrl: null });
+        setView('reader');
+      } catch (err) {
+        setBannerError(err.message || 'Impossible d’ouvrir cette œuvre.');
+      }
+    },
+    [ensureInLibrary]
+  );
+
+  const handleOpenReaderFromLibrary = useCallback((manga, mode = 'resume') => {
+    setReaderOrigin('library');
+    setReaderState({ manga, mode, initialChapterUrl: null });
+    setView('reader');
+  }, []);
+
+  const handleResumeFromDetail = useCallback(
+    async (manga, mode = 'resume') => {
+      try {
+        const saved = await ensureInLibrary(manga, 'READING');
+        setReaderOrigin('detail');
+        setReaderState({ manga: saved, mode, initialChapterUrl: null });
+        setView('reader');
+      } catch (err) {
+        setBannerError(err.message || 'Impossible d’ouvrir le lecteur.');
+      }
+    },
+    [ensureInLibrary]
+  );
+
+  const handleOpenChapterFromDetail = useCallback(
+    async (manga, chapter) => {
+      try {
+        const saved = await ensureInLibrary(manga, 'READING');
+        const isResumingSame =
+          Number(saved.last_read_chapter) === Number(chapter.number) &&
+          saved.last_scroll_percent < 95 &&
+          (Number(saved.last_read_page) > 1 || saved.last_scroll_percent > 2);
+
+        setReaderOrigin('detail');
+        setReaderState({
+          manga: saved,
+          mode: isResumingSame ? 'resume' : 'chapter',
+          initialChapterUrl: chapter.url,
+        });
+        setView('reader');
+      } catch (err) {
+        setBannerError(err.message || 'Impossible d’ouvrir ce chapitre.');
+      }
+    },
+    [ensureInLibrary]
+  );
+
+  const handleBackFromReader = useCallback(() => {
+    setView(readerOrigin);
+    setReaderState(null);
+    loadLibrary({ silent: true });
+  }, [readerOrigin, loadLibrary]);
+
+  const handleStatusChange = useCallback(
+    async (id, status) => {
+      try {
+        const updated = await api.updateLibraryItem(id, { status });
+        upsertLocalLibraryItem(updated);
+      } catch (err) {
+        setBannerError(err.message || 'Impossible de mettre à jour le statut.');
+      }
+    },
+    [upsertLocalLibraryItem]
+  );
+
+  const handleSetManualChapter = useCallback(
+    async (manga, chapterNumber, chapterUrl = null) => {
+      try {
+        const saved = await ensureInLibrary(
+          manga,
+          chapterNumber > 0 ? 'READING' : 'PLAN_TO_READ'
+        );
+        const updated = await api.updateProgress(saved.id, {
+          last_read_chapter: chapterNumber,
+          last_read_chapter_url: chapterUrl ?? null,
+          last_read_page: 0,
+          last_scroll_percent: 0,
+        });
+        upsertLocalLibraryItem(updated);
+      } catch (err) {
+        setBannerError(err.message || 'Impossible de modifier le chapitre lu.');
+      }
+    },
+    [ensureInLibrary, upsertLocalLibraryItem]
+  );
+
+  const handleDelete = useCallback(async (id) => {
+    try {
+      await api.deleteLibraryItem(id);
+      setLibraryItems((prev) => prev.filter((i) => i.id !== id));
+    } catch (err) {
+      setBannerError(err.message || 'Impossible de supprimer cette œuvre.');
+    }
+  }, []);
+
+  // Écran de connexion si APP_PASSWORD est configuré sur le serveur cloud
+  if (!authState.checked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-xs text-zinc-500">
+        Chargement...
+      </div>
+    );
+  }
+
+  if (authState.authEnabled && !authState.authenticated) {
+    return <LoginScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  // Vue Lecteur plein écran sans header global
+  if (view === 'reader' && readerState?.manga) {
+    return (
+      <Reader
+        manga={readerState.manga}
+        initialMode={readerState.mode}
+        initialChapterUrl={readerState.initialChapterUrl}
+        onBack={handleBackFromReader}
+        onProgressUpdated={upsertLocalLibraryItem}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+      <header className="sticky top-0 z-20 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
+          <button
+            type="button"
+            onClick={() => setView('library')}
+            className="flex items-center gap-2 text-left"
+          >
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400">
+              <BookMarked className="h-4 w-4" />
+            </span>
+            <span className="text-base font-bold tracking-tight text-zinc-100">
+              Scan Aggregator
+            </span>
+          </button>
+
+          <nav aria-label="Navigation principale" className="flex items-center gap-1.5 text-sm">
+            <button
+              type="button"
+              onClick={() => setView('library')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                view === 'library' || (view === 'detail' && detailOrigin === 'library')
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+              }`}
+            >
+              <LibraryIcon className="h-4 w-4" />
+              <span>Bibliothèque</span>
+              {totalUnreadSeries > 0 && (
+                <span className="rounded-full bg-emerald-500 px-1.5 py-0.2 text-[11px] font-bold text-zinc-950">
+                  {totalUnreadSeries}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setView('search')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                view === 'search' || (view === 'detail' && detailOrigin === 'search')
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+              }`}
+            >
+              <Search className="h-4 w-4" />
+              <span>Recherche</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMobileModal(true)}
+              title="Accéder depuis votre téléphone (Wi-Fi / Tailscale)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white"
+            >
+              <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">Mobile</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowDomainsModal(true)}
+              title="Configurer les domaines des sources (ex. .tv → .org)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Domaines</span>
+            </button>
+
+            {authState.authEnabled && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Se déconnecter"
+                aria-label="Se déconnecter"
+                className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-900/80 p-1.5 text-zinc-400 transition hover:border-red-500/50 hover:text-red-300"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </nav>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 py-6">
+        {bannerError && (
+          <div
+            role="alert"
+            className="mb-5 flex items-center justify-between rounded-xl border border-red-500/30 bg-red-950/30 px-4 py-2.5 text-sm text-red-200"
+          >
+            <span>{bannerError}</span>
+            <button
+              type="button"
+              onClick={() => setBannerError(null)}
+              className="text-xs underline hover:text-white"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
+
+        {view === 'library' && (
+          <Library
+            items={libraryItems}
+            sourceDomains={sourceDomains}
+            loading={loadingLibrary}
+            refreshing={refreshing}
+            refreshSummary={refreshSummary}
+            autoRefreshEnabled={autoRefreshEnabled}
+            onToggleAutoRefresh={handleToggleAutoRefresh}
+            onRefresh={handleRefreshLibrary}
+            onImportLibrary={handleImportLibrary}
+            onOpenDetail={handleOpenDetailFromLibrary}
+            onOpenReader={handleOpenReaderFromLibrary}
+            onStatusChange={handleStatusChange}
+            onSetManualChapter={handleSetManualChapter}
+            onDelete={handleDelete}
+            onGoToSearch={() => setView('search')}
+          />
+        )}
+
+        {view === 'search' && (
+          <SearchBar
+            libraryItems={libraryItems}
+            sourceDomains={sourceDomains}
+            lastSearch={lastSearch}
+            onSearchComplete={setLastSearch}
+            onAddToLibrary={handleAddToLibrary}
+            onOpenDetailFromSearch={handleOpenDetailFromSearch}
+            onReadFromSearch={handleReadFromSearch}
+          />
+        )}
+
+        {view === 'detail' && detailManga && (
+          <MangaDetail
+            manga={detailManga}
+            sourceDomains={sourceDomains}
+            onBack={() => setView(detailOrigin)}
+            onOpenChapter={handleOpenChapterFromDetail}
+            onResumeReading={handleResumeFromDetail}
+            onAddToLibrary={handleAddToLibrary}
+            onStatusChange={handleStatusChange}
+            onSetManualChapter={handleSetManualChapter}
+            onSwitchSource={handleSwitchSource}
+            onMangaUpdated={upsertLocalLibraryItem}
+          />
+        )}
+      </main>
+
+      <DomainsModal
+        open={showDomainsModal}
+        onClose={() => setShowDomainsModal(false)}
+        onDomainsChanged={handleDomainsChanged}
+      />
+
+      <MobileModal
+        open={showMobileModal}
+        onClose={() => setShowMobileModal(false)}
+      />
+    </div>
+  );
+}

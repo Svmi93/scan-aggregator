@@ -1,0 +1,945 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowUpDown,
+  BookOpen,
+  Calendar,
+  Check,
+  Clock,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  AlertCircle,
+  ExternalLink,
+  Star,
+  Bookmark,
+  BookmarkCheck,
+  ArrowLeftRight,
+  Sparkles,
+} from 'lucide-react';
+import { api } from '../api/client.js';
+
+const STATUS_LABELS = {
+  READING: 'En cours',
+  PLAN_TO_READ: 'À lire',
+  COMPLETED: 'Terminé',
+};
+
+const PUBLICATION_BADGES = {
+  FINISHED: {
+    label: 'Œuvre terminée',
+    className: 'border-cyan-500/35 bg-cyan-950/45 text-cyan-300',
+  },
+  RELEASING: {
+    label: 'En cours de publication',
+    className: 'border-indigo-500/35 bg-indigo-950/45 text-indigo-300',
+  },
+  HIATUS: {
+    label: 'En pause (Hiatus)',
+    className: 'border-amber-500/35 bg-amber-950/45 text-amber-300',
+  },
+  CANCELLED: {
+    label: 'Œuvre annulée',
+    className: 'border-red-500/35 bg-red-950/45 text-red-300',
+  },
+  NOT_YET_RELEASED: {
+    label: 'À paraître',
+    className: 'border-zinc-700 bg-zinc-900 text-zinc-300',
+  },
+};
+
+const SOURCE_REFERERS = {
+  Aniverse: 'https://aniverse.fr/',
+  'Anime-Sama': 'https://anime-sama.tv/',
+  MangasKaï: 'https://mangaskai.com/',
+  SushiScan: 'https://sushiscan.net/',
+};
+
+function formatChapterDate(isoString) {
+  if (!isoString) return null;
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return null;
+
+  const diffMs = Date.now() - date.getTime();
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+
+  let relative;
+  let freshness = 'normal'; // fresh | normal | stale | old
+
+  if (diffDays <= 0) {
+    const diffHours = Math.max(0, Math.floor(diffMs / (1000 * 60 * 60)));
+    relative = diffHours < 1 ? 'À l’instant' : `Il y a ${diffHours} h`;
+    freshness = 'fresh';
+  } else if (diffDays === 1) {
+    relative = 'Hier';
+    freshness = 'fresh';
+  } else if (diffDays < 7) {
+    relative = `Il y a ${diffDays} jours`;
+    freshness = 'fresh';
+  } else if (diffDays < 30) {
+    const weeks = Math.floor(diffDays / 7);
+    relative = `Il y a ${weeks} sem.`;
+    freshness = 'normal';
+  } else if (diffDays < 365) {
+    const months = Math.floor(diffDays / 30);
+    relative = `Il y a ${months} mois`;
+    freshness = months >= 3 ? 'old' : 'stale';
+  } else {
+    const years = Math.floor(diffDays / 365);
+    const remMonths = Math.floor((diffDays % 365) / 30);
+    relative =
+      remMonths > 0
+        ? `Il y a ${years} an${years > 1 ? 's' : ''} et ${remMonths} mois`
+        : `Il y a ${years} an${years > 1 ? 's' : ''}`;
+    freshness = 'old';
+  }
+
+  const exact = date.toLocaleDateString('fr-FR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  return { relative, exact, diffDays, freshness };
+}
+
+function getFreshnessStyle(freshness) {
+  switch (freshness) {
+    case 'fresh':
+      return 'border-emerald-500/30 bg-emerald-950/40 text-emerald-300';
+    case 'stale':
+      return 'border-amber-500/30 bg-amber-950/35 text-amber-300';
+    case 'old':
+      return 'border-orange-500/30 bg-orange-950/35 text-orange-300';
+    default:
+      return 'border-indigo-500/30 bg-indigo-950/35 text-indigo-200';
+  }
+}
+
+export default function MangaDetail({
+  manga,
+  sourceDomains = {},
+  onBack,
+  onOpenChapter,
+  onResumeReading,
+  onAddToLibrary,
+  onStatusChange,
+  onSetManualChapter,
+  onSwitchSource,
+  onMangaUpdated,
+}) {
+  const [chapters, setChapters] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
+  const [sortDesc, setSortDesc] = useState(true);
+  const [filterText, setFilterText] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [manualInput, setManualInput] = useState(String(Number(manga.last_read_chapter) || 0));
+  const [savingChapter, setSavingChapter] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(null);
+  const [showSourceSwitcher, setShowSourceSwitcher] = useState(false);
+  const [loadingAlternatives, setLoadingAlternatives] = useState(false);
+  const [alternativeSources, setAlternativeSources] = useState([]);
+  const [switchingUrl, setSwitchingUrl] = useState(null);
+  const [metadata, setMetadata] = useState(() =>
+    manga.publication_status
+      ? {
+          found: true,
+          status: manga.publication_status,
+          officialChapters: manga.official_chapters || null,
+          siteUrl: manga.external_url || null,
+        }
+      : null
+  );
+  const [loadingMeta, setLoadingMeta] = useState(false);
+
+  const isExternalSource = String(manga.preferred_source).toLowerCase() === 'japscan';
+
+  const fetchChapters = useCallback(
+    async ({ refresh = false } = {}) => {
+      if (isExternalSource) {
+        setChapters([]);
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+
+      if (refresh) setRefreshing(true);
+      else setLoading(true);
+      setError(null);
+
+      try {
+        const data = await api.getChapters(manga.preferred_source, manga.manga_url, { refresh });
+        const list = data.chapters || [];
+        setChapters(list);
+
+        if (manga.id && list.length > 0) {
+          const maxCh = list[list.length - 1].number;
+          const latestDate =
+            list[list.length - 1]?.date ||
+            [...list].reverse().find((c) => c.date)?.date ||
+            null;
+          const needsChapterUpdate = maxCh > (Number(manga.latest_available_chapter) || 0);
+          const needsDateUpdate = Boolean(latestDate && latestDate !== manga.latest_chapter_date);
+
+          if (needsChapterUpdate || needsDateUpdate) {
+            api
+              .updateLibraryItem(manga.id, {
+                latest_available_chapter: needsChapterUpdate ? maxCh : undefined,
+                latest_chapter_date: needsDateUpdate ? latestDate : undefined,
+              })
+              .then((updated) => onMangaUpdated?.(updated))
+              .catch(() => {});
+          }
+        }
+      } catch (err) {
+        setError(err.message || 'Impossible de charger les chapitres.');
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    },
+    [
+      manga.id,
+      manga.preferred_source,
+      manga.manga_url,
+      manga.latest_available_chapter,
+      manga.latest_chapter_date,
+      isExternalSource,
+      onMangaUpdated,
+    ]
+  );
+
+  useEffect(() => {
+    fetchChapters();
+  }, [fetchChapters]);
+
+  // Récupération non bloquante du statut officiel (AniList + fallback MyAnimeList)
+  useEffect(() => {
+    let cancelled = false;
+    setLoadingMeta(true);
+
+    api
+      .getMetadata(manga.title)
+      .then((meta) => {
+        if (cancelled) return;
+        setMetadata(meta);
+
+        if (
+          meta?.found &&
+          manga.id &&
+          (meta.status !== manga.publication_status ||
+            (meta.officialChapters || null) !== (manga.official_chapters || null) ||
+            (meta.siteUrl || null) !== (manga.external_url || null))
+        ) {
+          api
+            .updateLibraryItem(manga.id, {
+              publication_status: meta.status,
+              official_chapters: meta.officialChapters,
+              external_url: meta.siteUrl,
+            })
+            .then((updated) => onMangaUpdated?.(updated))
+            .catch(() => {});
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingMeta(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    manga.id,
+    manga.title,
+    manga.publication_status,
+    manga.official_chapters,
+    manga.external_url,
+    onMangaUpdated,
+  ]);
+
+  useEffect(() => {
+    setManualInput(String(Number(manga.last_read_chapter) || 0));
+  }, [manga.last_read_chapter]);
+
+  useEffect(() => {
+    if (!savedNotice) return;
+    const t = setTimeout(() => setSavedNotice(null), 2600);
+    return () => clearTimeout(t);
+  }, [savedNotice]);
+
+  async function applyManualChapter(chapterNum, explicitUrl = undefined) {
+    if (!onSetManualChapter) return;
+    const parsed = Number.parseFloat(String(chapterNum).replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+
+    const matched =
+      explicitUrl !== undefined
+        ? explicitUrl
+        : chapters.find((c) => Number(c.number) === parsed)?.url ?? null;
+
+    setSavingChapter(true);
+    try {
+      await onSetManualChapter(manga, parsed, matched);
+      setSavedNotice(parsed > 0 ? `Lecture placée au Ch. ${parsed}` : 'Progression réinitialisée');
+    } finally {
+      setSavingChapter(false);
+    }
+  }
+
+  async function handleManualSubmit(e) {
+    e.preventDefault();
+    await applyManualChapter(manualInput);
+  }
+
+  async function handleToggleSourceSwitcher() {
+    if (showSourceSwitcher) {
+      setShowSourceSwitcher(false);
+      return;
+    }
+
+    setShowSourceSwitcher(true);
+    setLoadingAlternatives(true);
+    try {
+      const data = await api.search(manga.title);
+      const groups = data?.results || [];
+      const normTitle = manga.title
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+      // Prend le groupe le plus proche (ou rassemble les premiers résultats pertinents)
+      const exactGroup = groups.find(
+        (g) =>
+          g.title
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim() === normTitle
+      );
+
+      const candidateSources = exactGroup
+        ? exactGroup.sources
+        : groups.slice(0, 3).flatMap((g) => g.sources);
+
+      const deduped = [];
+      const seen = new Set();
+      for (const s of candidateSources) {
+        if (!seen.has(s.url)) {
+          seen.add(s.url);
+          deduped.push(s);
+        }
+      }
+      setAlternativeSources(deduped);
+    } catch {
+      setAlternativeSources([]);
+    } finally {
+      setLoadingAlternatives(false);
+    }
+  }
+
+  async function handleSelectNewSource(src) {
+    if (!onSwitchSource) return;
+    setSwitchingUrl(src.url);
+    try {
+      await onSwitchSource(manga, src);
+      setShowSourceSwitcher(false);
+      setSavedNotice(`Basculé sur ${src.sourceName} (progression conservée)`);
+    } finally {
+      setSwitchingUrl(null);
+    }
+  }
+
+  const latestChapter = chapters.length > 0 ? chapters[chapters.length - 1] : null;
+  const isTomeFormat =
+    chapters.length > 0 && chapters.every((ch) => ch.kind === 'tome');
+  const unitSingular = isTomeFormat ? 'Tome' : 'Chapitre';
+  const unitShort = isTomeFormat ? 'Tome' : 'Ch.';
+  const unitPlural = isTomeFormat ? 'tomes' : 'chapitres';
+
+  const latestDateInfo = useMemo(
+    () => formatChapterDate(latestChapter?.date),
+    [latestChapter?.date]
+  );
+
+  const visibleChapters = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    const list = sortDesc ? [...chapters].reverse() : [...chapters];
+    if (!q) return list;
+    return list.filter(
+      (ch) => String(ch.number).includes(q) || ch.title.toLowerCase().includes(q)
+    );
+  }, [chapters, sortDesc, filterText]);
+
+  const lastRead = Number(manga.last_read_chapter) || 0;
+  const latestNum = latestChapter?.number || Number(manga.latest_available_chapter) || 0;
+  const isMidChapter =
+    lastRead > 0 &&
+    manga.last_scroll_percent < 95 &&
+    (Number(manga.last_read_page) > 1 || manga.last_scroll_percent > 2);
+  const isChapterFinished = lastRead > 0 && manga.last_scroll_percent >= 95;
+  const progressPct = latestNum > 0 ? Math.min(100, Math.round((lastRead / latestNum) * 100)) : 0;
+
+  let primaryLabel = `Commencer (${unitShort} 1)`;
+  let primaryMode = 'resume';
+  if (lastRead > 0) {
+    if (isChapterFinished && latestNum > lastRead) {
+      primaryLabel = `${unitSingular} suivant`;
+      primaryMode = 'next';
+    } else if (isMidChapter) {
+      primaryLabel = `Reprendre ${unitShort} ${lastRead} (${Math.round(manga.last_scroll_percent)}%)`;
+      primaryMode = 'resume';
+    } else {
+      primaryLabel = `Continuer ${unitShort} ${lastRead}`;
+      primaryMode = 'resume';
+    }
+  }
+
+  const referer =
+    sourceDomains[manga.preferred_source] ||
+    SOURCE_REFERERS[manga.preferred_source] ||
+    manga.manga_url;
+  const coverSrc = manga.cover_url ? api.getProxyUrl(manga.cover_url, referer) : null;
+
+  async function handleFollow() {
+    if (!onAddToLibrary) return;
+    setAdding(true);
+    try {
+      await onAddToLibrary(manga);
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  const pubStatus = metadata?.found ? metadata.status : manga.publication_status || null;
+  const officialCount = isTomeFormat
+    ? metadata?.found
+      ? metadata.volumes
+      : null
+    : metadata?.found
+      ? metadata.officialChapters
+      : manga.official_chapters || null;
+  const pubBadge = pubStatus ? PUBLICATION_BADGES[pubStatus] : null;
+
+  let pubDisplayLabel = pubBadge?.label || null;
+  if (pubStatus === 'FINISHED' && officialCount && latestNum > 0) {
+    if (latestNum >= officialCount) {
+      pubDisplayLabel = `Terminé · Complet (${latestNum}/${officialCount} ${isTomeFormat ? 'tomes' : 'ch.'})`;
+    } else {
+      pubDisplayLabel = `Terminé (VO) · ${latestNum}/${officialCount} ${isTomeFormat ? 'tomes' : 'ch.'} en VF`;
+    }
+  } else if (pubStatus === 'FINISHED' && officialCount) {
+    pubDisplayLabel = `Terminé · ${officialCount} ${isTomeFormat ? 'tomes' : 'ch.'} officiels`;
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Barre retour */}
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-sm font-medium text-zinc-200 transition hover:border-zinc-700 hover:text-white"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Retour
+        </button>
+
+        <button
+          type="button"
+          onClick={() => fetchChapters({ refresh: true })}
+          disabled={refreshing || loading}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/60 hover:text-white disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-indigo-400' : ''}`} />
+          Actualiser
+        </button>
+      </div>
+
+      {/* Carte d'en-tête de l'œuvre */}
+      <section className="flex flex-col gap-5 rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-5 sm:flex-row">
+        <div className="h-52 w-36 shrink-0 self-center overflow-hidden rounded-xl bg-zinc-800 shadow-lg sm:self-start">
+          {coverSrc ? (
+            <img
+              src={coverSrc}
+              alt={`Couverture de ${manga.title}`}
+              fetchPriority="high"
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-zinc-600">
+              <BookOpen className="h-10 w-10" />
+            </div>
+          )}
+        </div>
+
+        <div className="flex min-w-0 flex-1 flex-col justify-between gap-4">
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-md bg-indigo-500/15 px-2 py-0.5 text-xs font-semibold text-indigo-300">
+                {manga.preferred_source}
+              </span>
+              {chapters.length > 0 && (
+                <span className="rounded-md bg-zinc-800 px-2 py-0.5 text-xs text-zinc-300">
+                  {chapters.length} {unitPlural} disponibles
+                </span>
+              )}
+              {pubBadge && pubDisplayLabel ? (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold ${pubBadge.className}`}
+                >
+                  {pubDisplayLabel}
+                </span>
+              ) : (
+                loadingMeta && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-zinc-800/80 px-2 py-0.5 text-[11px] text-zinc-400">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Statut officiel...
+                  </span>
+                )
+              )}
+              {metadata?.averageScore && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-zinc-800/90 px-2 py-0.5 text-xs font-medium text-amber-300">
+                  <Star className="h-3 w-3 fill-current" />
+                  {metadata.averageScore}%
+                </span>
+              )}
+              {metadata?.siteUrl && (
+                <a
+                  href={metadata.siteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  title={`Voir sur ${metadata.provider || 'AniList'}`}
+                >
+                  {metadata.provider || 'AniList'}
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+              {metadata?.malUrl && metadata.malUrl !== metadata.siteUrl && (
+                <a
+                  href={metadata.malUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+                  title="Voir sur MyAnimeList"
+                >
+                  MAL
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+
+            <h1 className="text-2xl font-bold tracking-tight text-zinc-100">{manga.title}</h1>
+
+            {/* Indicateur clair de dernière sortie */}
+            {latestDateInfo ? (
+              <div
+                className={`inline-flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium ${getFreshnessStyle(
+                  latestDateInfo.freshness
+                )}`}
+              >
+                <Clock className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Dernière sortie : <strong>{latestDateInfo.relative}</strong> ({latestDateInfo.exact})
+                </span>
+                {latestDateInfo.diffDays >= 90 && !pubStatus && (
+                  <span className="rounded bg-black/25 px-1.5 py-0.5 text-[11px]">
+                    Pause ou terminé ?
+                  </span>
+                )}
+              </div>
+            ) : (
+              !loading &&
+              chapters.length > 0 && (
+                <p className="inline-flex items-center gap-1.5 text-xs text-zinc-500">
+                  <Calendar className="h-3.5 w-3.5" />
+                  Date de sortie non communiquée par cette source.
+                </p>
+              )
+            )}
+
+            {/* Progression + définition manuelle du chapitre */}
+            <div className="max-w-lg space-y-2 pt-1">
+              {manga.id && (
+                <>
+                  <div className="flex justify-between text-xs text-zinc-400">
+                    <span>
+                      Progression :{' '}
+                      <strong className="text-zinc-200">
+                        {lastRead > 0 ? `${unitShort} ${lastRead}` : 'Pas commencé'}
+                        {latestNum > 0 ? ` / ${latestNum}` : ''}
+                      </strong>
+                    </span>
+                    <span>{progressPct}%</span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-indigo-500 transition-all"
+                      style={{ width: `${progressPct}%` }}
+                    />
+                  </div>
+                </>
+              )}
+
+              <form onSubmit={handleManualSubmit} className="flex flex-wrap items-center gap-2 pt-1">
+                <label htmlFor="manual-chapter-input" className="text-xs text-zinc-400">
+                  Placer ma lecture au {isTomeFormat ? 'tome' : 'ch.'} :
+                </label>
+                <input
+                  id="manual-chapter-input"
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={manualInput}
+                  onChange={(e) => setManualInput(e.target.value)}
+                  className="w-20 rounded-lg border border-zinc-700/80 bg-zinc-950 px-2.5 py-1 text-xs font-medium text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={savingChapter}
+                  className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 transition hover:border-indigo-500 hover:bg-indigo-600 hover:text-white disabled:opacity-50"
+                >
+                  {savingChapter ? '...' : 'Définir'}
+                </button>
+                {savedNotice && (
+                  <span className="text-xs font-medium text-emerald-400">{savedNotice}</span>
+                )}
+              </form>
+            </div>
+          </div>
+
+          {/* Boutons d'action */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {isExternalSource ? (
+              <a
+                href={manga.last_read_chapter_url || manga.manga_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500"
+              >
+                <ExternalLink className="h-4 w-4" />
+                {lastRead > 0 ? `Ouvrir sur Japscan (Ch. ${lastRead})` : 'Ouvrir sur Japscan'}
+              </a>
+            ) : (
+              <button
+                type="button"
+                disabled={loading || chapters.length === 0}
+                onClick={() => onResumeReading(manga, primaryMode)}
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                {primaryLabel}
+              </button>
+            )}
+
+            {manga.id ? (
+              <select
+                aria-label={`Statut de ${manga.title}`}
+                value={manga.status || 'READING'}
+                onChange={(e) => onStatusChange?.(manga.id, e.target.value)}
+                className="rounded-xl border border-zinc-700/80 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-200 focus:border-indigo-500 focus:outline-none"
+              >
+                {Object.entries(STATUS_LABELS).map(([val, label]) => (
+                  <option key={val} value={val}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <button
+                type="button"
+                disabled={adding}
+                onClick={handleFollow}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2.5 text-sm font-medium text-zinc-200 transition hover:border-indigo-500 hover:text-white disabled:opacity-50"
+              >
+                {adding ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                Ajouter à la bibliothèque
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleToggleSourceSwitcher}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium transition ${
+                showSourceSwitcher
+                  ? 'border-indigo-500 bg-indigo-600/20 text-indigo-200'
+                  : 'border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-indigo-500/60 hover:text-white'
+              }`}
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+              Changer de source
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Panneau de changement de source sans perte de progression */}
+      {showSourceSwitcher && (
+        <section className="space-y-3 rounded-2xl border border-indigo-500/30 bg-indigo-950/20 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-zinc-100">
+                Changer de source pour « {manga.title} »
+              </h3>
+              <p className="text-xs text-zinc-400">
+                Votre progression (Ch. {lastRead}) et votre statut sont conservés automatiquement.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSourceSwitcher(false)}
+              className="rounded-lg px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            >
+              Fermer
+            </button>
+          </div>
+
+          {loadingAlternatives ? (
+            <div className="flex items-center gap-2 py-4 text-xs text-zinc-400">
+              <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+              Recherche des autres sources disponibles...
+            </div>
+          ) : alternativeSources.length === 0 ? (
+            <p className="py-2 text-xs text-zinc-400">
+              Aucune autre source trouvée pour ce titre.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {alternativeSources.map((src) => {
+                const isCurrentSource =
+                  src.url === manga.manga_url ||
+                  (src.sourceName === manga.preferred_source &&
+                    src.title.toLowerCase() === manga.title.toLowerCase());
+                const isSwitching = switchingUrl === src.url;
+
+                return (
+                  <div
+                    key={`${src.sourceName}-${src.url}`}
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+                      isCurrentSource
+                        ? 'border-indigo-500/50 bg-indigo-950/40'
+                        : 'border-zinc-800 bg-zinc-900/70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-zinc-100">{src.sourceName}</span>
+                      <span className="text-zinc-500">·</span>
+                      <span className="font-medium text-emerald-400">
+                        {src.coverageLabel || `Ch. ${src.latestChapterNumber || src.latestTomeNumber || '?'}`}
+                      </span>
+                      {src.title.toLowerCase() !== manga.title.toLowerCase() && (
+                        <span className="text-zinc-500">({src.title})</span>
+                      )}
+                      {src.isRecommended && (
+                        <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                          <Sparkles className="h-3 w-3" />
+                          Recommandé
+                        </span>
+                      )}
+                    </div>
+
+                    {isCurrentSource ? (
+                      <span className="rounded-lg bg-indigo-500/20 px-2.5 py-1 text-xs font-medium text-indigo-300">
+                        Source actuelle
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Boolean(switchingUrl)}
+                        onClick={() => handleSelectNewSource(src)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                      >
+                        {isSwitching ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                        )}
+                        Basculer
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Liste des chapitres / tomes avec dates */}
+      <section className="space-y-3">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="text-base font-bold text-zinc-100">
+            Liste des {unitPlural} {chapters.length > 0 ? `(${chapters.length})` : ''}
+          </h2>
+
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 sm:w-52">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
+              />
+              <input
+                type="search"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder={`Numéro de ${isTomeFormat ? 'tome' : 'chapitre'}...`}
+                aria-label={`Filtrer les ${unitPlural}`}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSortDesc((v) => !v)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white"
+            >
+              <ArrowUpDown className="h-3.5 w-3.5" />
+              {sortDesc ? 'Plus récents' : `Du ${unitShort} 1`}
+            </button>
+          </div>
+        </div>
+
+        {isExternalSource ? (
+          <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-6 text-sm text-zinc-300">
+            <p className="font-medium text-zinc-100">
+              Source externe synchronisée via Tampermonkey ({manga.preferred_source})
+            </p>
+            <p className="mt-1 text-xs text-zinc-400">
+              Lisez vos chapitres directement sur Japscan : le script{' '}
+              <code className="rounded bg-zinc-800 px-1.5 py-0.5 text-indigo-300">
+                japscan-sync.user.js
+              </code>{' '}
+              met automatiquement votre progression à jour ici. Vous pouvez aussi cliquer sur{' '}
+              <strong>« Changer de source »</strong> ci-dessus pour basculer cette série sur
+              Aniverse, Anime-Sama, MangasKaï ou SushiScan et la lire dans le lecteur interne sans
+              pub.
+            </p>
+          </div>
+        ) : loading ? (
+          <div className="flex items-center justify-center gap-2 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 py-16 text-sm text-zinc-400">
+            <Loader2 className="h-5 w-5 animate-spin text-indigo-400" />
+            Chargement des chapitres et dates...
+          </div>
+        ) : error ? (
+          <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-950/30 px-4 py-3 text-sm text-red-200">
+            <AlertCircle className="h-4 w-4 shrink-0 text-red-400" />
+            <span>{error}</span>
+          </div>
+        ) : visibleChapters.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-zinc-800 py-10 text-center text-sm text-zinc-500">
+            Aucun chapitre ne correspond à « {filterText} ».
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/40 divide-y divide-zinc-800/70">
+            {visibleChapters.map((ch) => {
+              const dateInfo = formatChapterDate(ch.date);
+              const isCurrent = lastRead > 0 && ch.number === lastRead;
+              const isRead = lastRead > 0 && ch.number < lastRead;
+              const isNew = !isRead && !isCurrent && dateInfo && dateInfo.diffDays < 7;
+
+              return (
+                <div
+                  key={ch.url}
+                  className={`flex items-center justify-between gap-2 px-4 py-2.5 transition hover:bg-zinc-800/70 ${
+                    isCurrent ? 'bg-indigo-950/30' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenChapter(manga, ch)}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 py-0.5 text-left"
+                  >
+                    <span
+                      className={`truncate text-sm font-medium ${
+                        isCurrent
+                          ? 'font-semibold text-indigo-300'
+                          : isRead
+                            ? 'text-zinc-500'
+                            : 'text-zinc-100'
+                      }`}
+                    >
+                      {ch.title}
+                    </span>
+
+                    {isCurrent && (
+                      <span className="shrink-0 rounded-md bg-indigo-500/20 px-2 py-0.5 text-[11px] font-semibold text-indigo-300">
+                        {isMidChapter
+                          ? `En cours · P.${manga.last_read_page || 1} (${Math.round(
+                              manga.last_scroll_percent
+                            )}%)`
+                          : 'Dernier lu'}
+                      </span>
+                    )}
+
+                    {isRead && (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-emerald-500/80">
+                        <Check className="h-3.5 w-3.5" />
+                        Lu
+                      </span>
+                    )}
+
+                    {isNew && (
+                      <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-300">
+                        Nouveau
+                      </span>
+                    )}
+                  </button>
+
+                  {/* Date d'ajout + bouton marque-page 1 clic */}
+                  <div className="flex shrink-0 items-center gap-3">
+                    <div className="flex flex-col items-end text-right">
+                      {dateInfo ? (
+                        <>
+                          <span
+                            className={`text-xs font-medium ${
+                              dateInfo.freshness === 'fresh'
+                                ? 'text-emerald-400'
+                                : dateInfo.freshness === 'old'
+                                  ? 'text-zinc-500'
+                                  : 'text-zinc-300'
+                            }`}
+                          >
+                            {dateInfo.relative}
+                          </span>
+                          <span className="text-[11px] text-zinc-500">{dateInfo.exact}</span>
+                        </>
+                      ) : (
+                        <span className="text-xs text-zinc-600">—</span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => applyManualChapter(ch.number, ch.url)}
+                      title={`Placer ma lecture au ${ch.title}`}
+                      aria-label={`Placer ma lecture au ${ch.title}`}
+                      className={`rounded-lg p-1.5 transition ${
+                        isCurrent
+                          ? 'bg-indigo-500/20 text-indigo-300'
+                          : 'text-zinc-500 hover:bg-zinc-700/80 hover:text-indigo-300'
+                      }`}
+                    >
+                      {isCurrent ? (
+                        <BookmarkCheck className="h-4 w-4" />
+                      ) : (
+                        <Bookmark className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

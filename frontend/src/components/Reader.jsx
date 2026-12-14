@@ -1,0 +1,1246 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  ListOrdered,
+  Loader2,
+  RotateCcw,
+  Check,
+  AlertCircle,
+  X,
+  SlidersHorizontal,
+  Sun,
+  Moon,
+  ScrollText,
+  FileImage,
+  Columns2,
+} from 'lucide-react';
+import { api } from '../api/client.js';
+
+const WIDTH_PRESETS = [
+  { key: 'sm', label: 'S', maxWidth: '620px' },
+  { key: 'md', label: 'M', maxWidth: '800px' },
+  { key: 'lg', label: 'L', maxWidth: '980px' },
+  { key: 'full', label: '100%', maxWidth: '100%' },
+];
+
+const READING_MODES = [
+  { key: 'webtoon', label: 'Webtoon', icon: ScrollText },
+  { key: 'single', label: '1 Page', icon: FileImage },
+  { key: 'double', label: '2 Pages', icon: Columns2 },
+];
+
+function readPref(key, fallback) {
+  try {
+    const val = localStorage.getItem(key);
+    return val !== null ? val : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePref(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // Ignore si stockage indisponible
+  }
+}
+
+function ReaderImage({
+  url,
+  referer,
+  pageIndex,
+  priorityCenterIndex = 0,
+  imgFilter,
+  paged = false,
+  onRegisterRef,
+}) {
+  const [retryCount, setRetryCount] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  const isFocalPage = pageIndex === priorityCenterIndex;
+  const isPriorityWindow =
+    paged ||
+    Math.abs(pageIndex - priorityCenterIndex) <= 1 ||
+    (priorityCenterIndex === 0 && pageIndex < 2);
+  const targetUrl = retryCount > 0 ? `${url}${url.includes('?') ? '&' : '?'}r=${retryCount}` : url;
+  const proxiedSrc = api.getProxyUrl(targetUrl, referer);
+
+  if (paged) {
+    return failed ? (
+      <div className="flex h-[70vh] w-full max-w-md flex-col items-center justify-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900/70 px-6 text-center">
+        <AlertCircle className="h-6 w-6 text-amber-400" />
+        <p className="text-sm text-zinc-300">Impossible de charger la planche {pageIndex + 1}.</p>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setFailed(false);
+            setRetryCount((c) => c + 1);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+          Réessayer
+        </button>
+      </div>
+    ) : (
+      <img
+        src={proxiedSrc}
+        alt={`Planche ${pageIndex + 1}`}
+        fetchPriority="high"
+        decoding="sync"
+        onError={() => setFailed(true)}
+        style={{ filter: imgFilter }}
+        className="block max-h-[calc(100vh-118px)] w-auto max-w-full select-none object-contain"
+      />
+    );
+  }
+
+  return (
+    <div
+      ref={(el) => onRegisterRef?.(pageIndex, el)}
+      data-page-index={pageIndex}
+      className={`w-full bg-zinc-950 ${isPriorityWindow ? '' : 'reader-page-deferred'}`}
+    >
+      {failed ? (
+        <div className="flex flex-col items-center justify-center gap-3 border-y border-zinc-800 bg-zinc-900/70 px-4 py-14 text-center">
+          <AlertCircle className="h-6 w-6 text-amber-400" />
+          <p className="text-sm text-zinc-300">
+            Impossible de charger la planche {pageIndex + 1}.
+          </p>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setFailed(false);
+              setRetryCount((c) => c + 1);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Réessayer
+          </button>
+        </div>
+      ) : (
+        <img
+          src={proxiedSrc}
+          alt={`Planche ${pageIndex + 1}`}
+          fetchPriority={isFocalPage ? 'high' : undefined}
+          loading={isPriorityWindow ? undefined : 'lazy'}
+          decoding={isPriorityWindow ? 'sync' : 'async'}
+          onError={() => setFailed(true)}
+          style={{ filter: imgFilter }}
+          className="block h-auto w-full select-none"
+        />
+      )}
+    </div>
+  );
+}
+
+export default function Reader({
+  manga,
+  initialMode = 'resume',
+  initialChapterUrl = null,
+  onBack,
+  onProgressUpdated,
+}) {
+  const [chapters, setChapters] = useState([]);
+  const [referer, setReferer] = useState(manga.manga_url);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [pages, setPages] = useState([]);
+  const [loadingChapters, setLoadingChapters] = useState(true);
+  const [loadingPages, setLoadingPages] = useState(false);
+  const [error, setError] = useState(null);
+
+  const [currentPage, setCurrentPage] = useState(1);
+  const [scrollPercent, setScrollPercent] = useState(0);
+  const [saveState, setSaveState] = useState('idle'); // idle | saving | saved
+  const [showHud, setShowHud] = useState(true);
+  const [showDrawer, setShowDrawer] = useState(initialMode === 'chapters');
+  const [showSettings, setShowSettings] = useState(false);
+  const [chapterQuery, setChapterQuery] = useState('');
+  const [resumeToast, setResumeToast] = useState(null);
+
+  // Préférences de lecture persistées
+  const [readingMode, setReadingMode] = useState(() => readPref('scan-reader-mode', 'webtoon'));
+  const [mangaRtl, setMangaRtl] = useState(() => readPref('scan-reader-rtl', 'true') === 'true');
+  const [widthKey, setWidthKey] = useState(() => readPref('scan-reader-width', 'md'));
+  const [brightness, setBrightness] = useState(() =>
+    Math.min(100, Math.max(45, Number(readPref('scan-reader-brightness', '100')) || 100))
+  );
+  const [warmFilter, setWarmFilter] = useState(
+    () => readPref('scan-reader-warm', 'false') === 'true'
+  );
+
+  const pageNodesRef = useRef(new Map());
+  const preloadedChapterUrlsRef = useRef(new Set());
+  const progressRef = useRef({
+    chapterNumber: Number(manga.last_read_chapter) || 0,
+    chapterUrl: manga.last_read_chapter_url || null,
+    page: Number(manga.last_read_page) || 1,
+    scrollPercent: Number(manga.last_scroll_percent) || 0,
+  });
+  const lastSavedKeyRef = useRef('');
+  const isRestoringRef = useRef(false);
+  const [priorityCenterIndex, setPriorityCenterIndex] = useState(0);
+  const pendingResumeRef = useRef(
+    initialMode === 'resume' &&
+      (Number(manga.last_read_page) > 1 || Number(manga.last_scroll_percent) > 2)
+      ? {
+          chapterNumber: Number(manga.last_read_chapter) || 0,
+          page: Math.max(1, Number(manga.last_read_page) || 1),
+          scrollPercent: Number(manga.last_scroll_percent) || 0,
+        }
+      : null
+  );
+
+  const activeChapter = activeIndex >= 0 ? chapters[activeIndex] : null;
+  const activeWidth = WIDTH_PRESETS.find((p) => p.key === widthKey) || WIDTH_PRESETS[1];
+  const isPagedMode = readingMode === 'single' || readingMode === 'double';
+  const pageStep = readingMode === 'double' ? 2 : 1;
+
+  // Filtre CSS léger (GPU, zéro surcharge CPU)
+  const imgFilter = useMemo(() => {
+    const parts = [];
+    if (brightness < 100) parts.push(`brightness(${brightness}%)`);
+    if (warmFilter) parts.push('sepia(22%) contrast(96%)');
+    return parts.length > 0 ? parts.join(' ') : undefined;
+  }, [brightness, warmFilter]);
+
+  const registerPageNode = useCallback((index, node) => {
+    if (node) {
+      pageNodesRef.current.set(index, node);
+    } else {
+      pageNodesRef.current.delete(index);
+    }
+  }, []);
+
+  const persistProgress = useCallback(
+    async ({ chapterNumber, chapterUrl, page, scrollPct, useBeacon = false }) => {
+      if (!manga?.id || !chapterNumber) return;
+
+      const roundedPct = Math.round(scrollPct * 10) / 10;
+      const saveKey = `${chapterNumber}|${page}|${Math.round(roundedPct)}`;
+      if (saveKey === lastSavedKeyRef.current) return;
+
+      const payload = {
+        last_read_chapter: chapterNumber,
+        last_read_chapter_url: chapterUrl,
+        last_read_page: page,
+        last_scroll_percent: roundedPct,
+      };
+
+      if (useBeacon) {
+        lastSavedKeyRef.current = saveKey;
+        api.sendProgressBeacon(manga.id, payload);
+        return;
+      }
+
+      try {
+        setSaveState('saving');
+        const updated = await api.updateProgress(manga.id, payload);
+        lastSavedKeyRef.current = saveKey;
+        setSaveState('saved');
+        onProgressUpdated?.(updated);
+      } catch {
+        setSaveState('idle');
+      }
+    },
+    [manga?.id, onProgressUpdated]
+  );
+
+  // 1. Chargement de la liste des chapitres
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadChapters() {
+      setLoadingChapters(true);
+      setError(null);
+      try {
+        const data = await api.getChapters(manga.preferred_source, manga.manga_url);
+        if (cancelled) return;
+
+        const list = data.chapters || [];
+        setChapters(list);
+        if (data.referer) setReferer(data.referer);
+
+        if (list.length === 0) {
+          setError('Aucun chapitre disponible sur cette source.');
+          return;
+        }
+
+        const maxCh = list[list.length - 1].number;
+        const latestDate =
+          list[list.length - 1]?.date ||
+          [...list].reverse().find((c) => c.date)?.date ||
+          null;
+        const needsChapterUpdate = maxCh > (Number(manga.latest_available_chapter) || 0);
+        const needsDateUpdate = Boolean(latestDate && latestDate !== manga.latest_chapter_date);
+        if (manga.id && (needsChapterUpdate || needsDateUpdate)) {
+          api
+            .updateLibraryItem(manga.id, {
+              latest_available_chapter: needsChapterUpdate ? maxCh : undefined,
+              latest_chapter_date: needsDateUpdate ? latestDate : undefined,
+            })
+            .then((u) => onProgressUpdated?.(u))
+            .catch(() => {});
+        }
+
+        const lastNum = Number(manga.last_read_chapter) || 0;
+        let idx = 0;
+
+        if (initialChapterUrl) {
+          const clickedIdx = list.findIndex((c) => c.url === initialChapterUrl);
+          idx = clickedIdx !== -1 ? clickedIdx : 0;
+        } else if (initialMode === 'next' && lastNum > 0) {
+          const nextIdx = list.findIndex((c) => c.number > lastNum);
+          idx = nextIdx !== -1 ? nextIdx : list.length - 1;
+        } else if (lastNum > 0) {
+          const exactUrlIdx = manga.last_read_chapter_url
+            ? list.findIndex((c) => c.url === manga.last_read_chapter_url)
+            : -1;
+          const exactNumIdx = list.findIndex((c) => c.number === lastNum);
+          idx = exactUrlIdx !== -1 ? exactUrlIdx : exactNumIdx !== -1 ? exactNumIdx : 0;
+        }
+
+        setActiveIndex(idx);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err.message || 'Impossible de récupérer la liste des chapitres.');
+        }
+      } finally {
+        if (!cancelled) setLoadingChapters(false);
+      }
+    }
+
+    loadChapters();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    manga.id,
+    manga.preferred_source,
+    manga.manga_url,
+    manga.last_read_chapter,
+    manga.last_read_chapter_url,
+    manga.latest_available_chapter,
+    manga.latest_chapter_date,
+    initialMode,
+    initialChapterUrl,
+    onProgressUpdated,
+  ]);
+
+  // 2. Chargement des planches du chapitre actif
+  useEffect(() => {
+    if (!activeChapter) return;
+    let cancelled = false;
+
+    async function loadPages() {
+      setLoadingPages(true);
+      setError(null);
+      setPages([]);
+      pageNodesRef.current.clear();
+
+      const isResumingThisChapter =
+        pendingResumeRef.current &&
+        pendingResumeRef.current.chapterNumber === activeChapter.number;
+
+      const initialPage = isResumingThisChapter ? pendingResumeRef.current.page : 1;
+      const initialPct = isResumingThisChapter ? pendingResumeRef.current.scrollPercent : 0;
+
+      isRestoringRef.current = Boolean(isResumingThisChapter);
+      setPriorityCenterIndex(isResumingThisChapter ? Math.max(0, initialPage - 1) : 0);
+
+      setCurrentPage(initialPage);
+      setScrollPercent(initialPct);
+      progressRef.current = {
+        chapterNumber: activeChapter.number,
+        chapterUrl: activeChapter.url,
+        page: initialPage,
+        scrollPercent: initialPct,
+      };
+
+      if (!isResumingThisChapter) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+
+      try {
+        const data = await api.getPages(manga.preferred_source, activeChapter.url);
+        if (cancelled) return;
+        const loadedPages = data.pages || [];
+        setPages(loadedPages);
+        if (data.referer) setReferer(data.referer);
+
+        const clampedPage = Math.min(Math.max(1, initialPage), Math.max(1, loadedPages.length));
+        setCurrentPage(clampedPage);
+        progressRef.current.page = clampedPage;
+
+        persistProgress({
+          chapterNumber: activeChapter.number,
+          chapterUrl: activeChapter.url,
+          page: clampedPage,
+          scrollPct: initialPct,
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setError(err.message || 'Impossible de charger les planches de ce chapitre.');
+        }
+      } finally {
+        if (!cancelled) setLoadingPages(false);
+      }
+    }
+
+    loadPages();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChapter, manga.preferred_source, persistProgress]);
+
+  // 3. Reprise exacte de la position (page/scroll) en mode Webtoon (et toast en mode Page)
+  useEffect(() => {
+    if (!activeChapter || pages.length === 0 || !pendingResumeRef.current) return;
+    if (pendingResumeRef.current.chapterNumber !== activeChapter.number) {
+      pendingResumeRef.current = null;
+      isRestoringRef.current = false;
+      return;
+    }
+
+    const { page, scrollPercent: targetPct } = pendingResumeRef.current;
+    pendingResumeRef.current = null;
+    const targetIndex = Math.min(Math.max(0, page - 1), pages.length - 1);
+
+    if (isPagedMode) {
+      setCurrentPage(targetIndex + 1);
+      progressRef.current.page = targetIndex + 1;
+      isRestoringRef.current = false;
+      setResumeToast(`Reprise · ${activeChapter.title} — Page ${targetIndex + 1}/${pages.length}`);
+      return;
+    }
+
+    let userInteracted = false;
+    const stopReanchor = () => {
+      userInteracted = true;
+      isRestoringRef.current = false;
+    };
+
+    const anchorToSavedPosition = () => {
+      if (userInteracted) return;
+      const node = pageNodesRef.current.get(targetIndex);
+      if (node) {
+        node.scrollIntoView({ block: 'start', behavior: 'instant' });
+      } else if (targetPct > 0) {
+        const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+        window.scrollTo({ top: (maxScroll * targetPct) / 100, behavior: 'instant' });
+      }
+    };
+
+    window.addEventListener('wheel', stopReanchor, { passive: true, once: true });
+    window.addEventListener('touchstart', stopReanchor, { passive: true, once: true });
+
+    const rafId = requestAnimationFrame(anchorToSavedPosition);
+    const t1 = setTimeout(anchorToSavedPosition, 300);
+    const tDone = setTimeout(() => {
+      anchorToSavedPosition();
+      isRestoringRef.current = false;
+      setResumeToast(`Reprise · ${activeChapter.title} — Page ${targetIndex + 1}/${pages.length}`);
+    }, 600);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(t1);
+      clearTimeout(tDone);
+      window.removeEventListener('wheel', stopReanchor);
+      window.removeEventListener('touchstart', stopReanchor);
+      isRestoringRef.current = false;
+    };
+  }, [activeChapter, pages, isPagedMode]);
+
+  useEffect(() => {
+    if (!resumeToast) return;
+    const t = setTimeout(() => setResumeToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [resumeToast]);
+
+  // 4. Suivi temps réel de la page visible (Webtoon)
+  useEffect(() => {
+    if (isPagedMode || pages.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (isRestoringRef.current) return;
+        let bestEntry = null;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            if (!bestEntry || entry.intersectionRatio > bestEntry.intersectionRatio) {
+              bestEntry = entry;
+            }
+          }
+        }
+        if (bestEntry) {
+          const idx = Number.parseInt(bestEntry.target.dataset.pageIndex || '0', 10);
+          const pageNum = idx + 1;
+          setCurrentPage(pageNum);
+          progressRef.current.page = pageNum;
+        }
+      },
+      { rootMargin: '-25% 0px -25% 0px', threshold: [0.05, 0.25, 0.5] }
+    );
+
+    for (const node of pageNodesRef.current.values()) {
+      observer.observe(node);
+    }
+
+    return () => observer.disconnect();
+  }, [pages, isPagedMode]);
+
+  // 5. Suivi fluide du pourcentage de scroll (Webtoon)
+  useEffect(() => {
+    if (isPagedMode || pages.length === 0) return;
+    let rafId = null;
+
+    const onScroll = () => {
+      if (isRestoringRef.current) return;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        const doc = document.documentElement;
+        const maxScroll = Math.max(1, doc.scrollHeight - window.innerHeight);
+        const pct = Math.min(100, Math.max(0, (window.scrollY / maxScroll) * 100));
+        setScrollPercent(pct);
+        progressRef.current.scrollPercent = pct;
+      });
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [pages, isPagedMode]);
+
+  // 5b. Mise à jour du pourcentage + préchargement des 2 planches suivantes en mode Page / Double page
+  useEffect(() => {
+    if (!isPagedMode || pages.length === 0) return;
+    const pct = Math.min(100, Math.round((currentPage / pages.length) * 1000) / 10);
+    setScrollPercent(pct);
+    progressRef.current.page = currentPage;
+    progressRef.current.scrollPercent = pct;
+
+    // Précharge silencieusement les 2 prochaines planches pour un tournage de page instantané
+    const startIdx = currentPage - 1 + pageStep;
+    for (let i = startIdx; i < Math.min(pages.length, startIdx + 2); i++) {
+      const img = new Image();
+      img.src = api.getProxyUrl(pages[i], referer);
+    }
+  }, [isPagedMode, currentPage, pages, pageStep, referer]);
+
+  // 5c. Préchargement discret du chapitre suivant à partir de 75 % (ou 3 dernières planches)
+  useEffect(() => {
+    const nextChapter = activeIndex >= 0 ? chapters[activeIndex + 1] : null;
+    if (!nextChapter || pages.length === 0) return;
+
+    const nearEnd = scrollPercent >= 75 || currentPage >= Math.max(1, pages.length - 3);
+    if (!nearEnd) return;
+    if (preloadedChapterUrlsRef.current.has(nextChapter.url)) return;
+
+    preloadedChapterUrlsRef.current.add(nextChapter.url);
+    api
+      .getPages(manga.preferred_source, nextChapter.url)
+      .then((data) => {
+        const nextPages = data?.pages || [];
+        const nextReferer = data?.referer || referer;
+        // Précharge uniquement les 2 premières planches du chapitre suivant
+        for (const url of nextPages.slice(0, 2)) {
+          const img = new Image();
+          img.src = api.getProxyUrl(url, nextReferer);
+        }
+      })
+      .catch(() => {
+        preloadedChapterUrlsRef.current.delete(nextChapter.url);
+      });
+  }, [activeIndex, chapters, currentPage, pages.length, scrollPercent, manga.preferred_source, referer]);
+
+  // 6. Auto-sauvegarde périodique + garantie à la fermeture
+  useEffect(() => {
+    if (!activeChapter) return;
+
+    const interval = setInterval(() => {
+      const p = progressRef.current;
+      persistProgress({
+        chapterNumber: p.chapterNumber,
+        chapterUrl: p.chapterUrl,
+        page: p.page,
+        scrollPct: p.scrollPercent,
+      });
+    }, 2500);
+
+    const flushBeacon = () => {
+      const p = progressRef.current;
+      persistProgress({
+        chapterNumber: p.chapterNumber,
+        chapterUrl: p.chapterUrl,
+        page: p.page,
+        scrollPct: p.scrollPercent,
+        useBeacon: true,
+      });
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushBeacon();
+    };
+
+    window.addEventListener('pagehide', flushBeacon);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('pagehide', flushBeacon);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushBeacon();
+    };
+  }, [activeChapter, persistProgress]);
+
+  const goToChapterIndex = useCallback(
+    (newIdx) => {
+      if (newIdx < 0 || newIdx >= chapters.length) return;
+      const p = progressRef.current;
+      if (p.chapterNumber) {
+        persistProgress({
+          chapterNumber: p.chapterNumber,
+          chapterUrl: p.chapterUrl,
+          page: p.page,
+          scrollPct: p.scrollPercent,
+        });
+      }
+      pendingResumeRef.current = null;
+      setActiveIndex(newIdx);
+      setShowDrawer(false);
+    },
+    [chapters.length, persistProgress]
+  );
+
+  const hasPrev = activeIndex > 0;
+  const hasNext = activeIndex >= 0 && activeIndex < chapters.length - 1;
+
+  const goNextPage = useCallback(() => {
+    if (!isPagedMode || pages.length === 0) return;
+    const next = currentPage + pageStep;
+    if (next <= pages.length) {
+      setCurrentPage(next);
+    } else if (hasNext) {
+      goToChapterIndex(activeIndex + 1);
+    }
+  }, [isPagedMode, pages.length, currentPage, pageStep, hasNext, goToChapterIndex, activeIndex]);
+
+  const goPrevPage = useCallback(() => {
+    if (!isPagedMode || pages.length === 0) return;
+    const prev = currentPage - pageStep;
+    if (prev >= 1) {
+      setCurrentPage(prev);
+    } else if (currentPage > 1) {
+      setCurrentPage(1);
+    } else if (hasPrev) {
+      goToChapterIndex(activeIndex - 1);
+    }
+  }, [isPagedMode, pages.length, currentPage, pageStep, hasPrev, goToChapterIndex, activeIndex]);
+
+  // 7. Raccourcis clavier (adaptés au mode Webtoon vs Page / Sens Manga)
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (isPagedMode) {
+          if (mangaRtl) goNextPage();
+          else goPrevPage();
+        } else if (hasPrev) {
+          goToChapterIndex(activeIndex - 1);
+        }
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (isPagedMode) {
+          if (mangaRtl) goPrevPage();
+          else goNextPage();
+        } else if (hasNext) {
+          goToChapterIndex(activeIndex + 1);
+        }
+      } else if (e.key === 'Escape') {
+        if (showSettings) setShowSettings(false);
+        else if (showDrawer) setShowDrawer(false);
+        else onBack();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isPagedMode,
+    mangaRtl,
+    goNextPage,
+    goPrevPage,
+    hasPrev,
+    hasNext,
+    activeIndex,
+    goToChapterIndex,
+    showDrawer,
+    showSettings,
+    onBack,
+  ]);
+
+  function handleChangeReadingMode(nextMode) {
+    const keepPage = progressRef.current.page || currentPage || 1;
+    setReadingMode(nextMode);
+    writePref('scan-reader-mode', nextMode);
+
+    if (nextMode === 'webtoon' && pages.length > 0) {
+      // Garde exactement la planche en cours quand on repasse en mode Webtoon
+      setPriorityCenterIndex(Math.max(0, keepPage - 1));
+      requestAnimationFrame(() => {
+        const node = pageNodesRef.current.get(Math.min(pages.length - 1, Math.max(0, keepPage - 1)));
+        node?.scrollIntoView({ block: 'start', behavior: 'instant' });
+      });
+    }
+  }
+
+  function handlePagedCanvasClick(e) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
+
+    if (relX < 0.32) {
+      if (mangaRtl) goNextPage();
+      else goPrevPage();
+    } else if (relX > 0.68) {
+      if (mangaRtl) goPrevPage();
+      else goNextPage();
+    } else {
+      setShowHud((v) => !v);
+    }
+  }
+
+  const filteredChapters = useMemo(() => {
+    const q = chapterQuery.trim().toLowerCase();
+    const reversed = [...chapters].map((ch, idx) => ({ ch, idx })).reverse();
+    if (!q) return reversed;
+    return reversed.filter(
+      ({ ch }) => String(ch.number).includes(q) || ch.title.toLowerCase().includes(q)
+    );
+  }, [chapters, chapterQuery]);
+
+  // Planches visibles en mode 1 Page ou 2 Pages
+  const visiblePagedIndices = useMemo(() => {
+    if (!isPagedMode || pages.length === 0) return [];
+    const idx = Math.min(Math.max(0, currentPage - 1), pages.length - 1);
+    if (readingMode === 'single' || idx + 1 >= pages.length) return [idx];
+    return mangaRtl ? [idx + 1, idx] : [idx, idx + 1];
+  }, [isPagedMode, pages.length, currentPage, readingMode, mangaRtl]);
+
+  return (
+    <div className="min-h-screen bg-black text-zinc-100">
+      {/* Barre supérieure flottante */}
+      <header
+        className={`fixed inset-x-0 top-0 z-30 border-b border-zinc-800/80 bg-zinc-950/92 backdrop-blur transition-transform duration-200 ${
+          showHud ? 'translate-y-0' : '-translate-y-full'
+        }`}
+      >
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:text-white"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span className="hidden sm:inline">Retour</span>
+            </button>
+
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold text-zinc-100">{manga.title}</h1>
+              <p className="truncate text-[11px] text-zinc-400">
+                {manga.preferred_source}
+                {activeChapter ? ` · ${activeChapter.title}` : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {chapters.length > 0 && (
+              <select
+                aria-label="Sélectionner un chapitre"
+                value={activeIndex}
+                onChange={(e) => goToChapterIndex(Number(e.target.value))}
+                className="max-w-[130px] rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none sm:max-w-[175px]"
+              >
+                {chapters.map((ch, idx) => (
+                  <option key={ch.url} value={idx}>
+                    {ch.title || `Ch. ${ch.number}`}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettings(false);
+                setShowDrawer((v) => !v);
+              }}
+              title="Liste complète des chapitres"
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                showDrawer
+                  ? 'border-indigo-500 bg-indigo-600 text-white'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+              }`}
+            >
+              <ListOrdered className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowDrawer(false);
+                setShowSettings((v) => !v);
+              }}
+              title="Réglages du lecteur (mode, luminosité, nuit)"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                showSettings || brightness < 100 || warmFilter
+                  ? 'border-indigo-500 bg-indigo-600 text-white'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Réglages</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Panneau déroulant des réglages lecteur */}
+        {showSettings && (
+          <div className="border-t border-zinc-800/80 bg-zinc-950/98 px-4 py-3.5">
+            <div className="mx-auto grid max-w-5xl grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {/* Mode de lecture */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                  Mode de lecture
+                </span>
+                <div className="flex gap-1">
+                  {READING_MODES.map(({ key, label, icon: Icon }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleChangeReadingMode(key)}
+                      className={`inline-flex flex-1 items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                        readingMode === key
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Largeur (Webtoon) OU Sens de lecture (Page/Double) */}
+              {isPagedMode ? (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Sens de lecture
+                  </span>
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMangaRtl(true);
+                        writePref('scan-reader-rtl', 'true');
+                      }}
+                      className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                        mangaRtl
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      Manga (D → G)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMangaRtl(false);
+                        writePref('scan-reader-rtl', 'false');
+                      }}
+                      className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                        !mangaRtl
+                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      Classique (G → D)
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Largeur des planches
+                  </span>
+                  <div className="flex gap-1">
+                    {WIDTH_PRESETS.map((preset) => (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => {
+                          setWidthKey(preset.key);
+                          writePref('scan-reader-width', preset.key);
+                        }}
+                        className={`flex-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                          widthKey === preset.key
+                            ? 'border-indigo-500 bg-indigo-600 text-white'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Luminosité */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-wide text-zinc-400">
+                    <Sun className="h-3.5 w-3.5" />
+                    Luminosité
+                  </span>
+                  <span className="font-semibold text-zinc-200">{brightness}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="45"
+                  max="100"
+                  step="5"
+                  value={brightness}
+                  aria-label="Luminosité des planches"
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setBrightness(val);
+                    writePref('scan-reader-brightness', val);
+                  }}
+                  className="h-2 w-full cursor-pointer accent-indigo-500"
+                />
+              </div>
+
+              {/* Filtre nuit chaud + Reset */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                  Confort nocturne
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !warmFilter;
+                      setWarmFilter(next);
+                      writePref('scan-reader-warm', next);
+                    }}
+                    className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                      warmFilter
+                        ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+                    }`}
+                  >
+                    <Moon className="h-3.5 w-3.5" />
+                    Filtre nuit {warmFilter ? 'actif' : 'inactif'}
+                  </button>
+
+                  {(brightness < 100 || warmFilter) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBrightness(100);
+                        setWarmFilter(false);
+                        writePref('scan-reader-brightness', 100);
+                        writePref('scan-reader-warm', false);
+                      }}
+                      title="Réinitialiser les filtres"
+                      className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-white"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Toast de reprise exacte */}
+      {resumeToast && (
+        <div className="fixed left-1/2 top-16 z-40 -translate-x-1/2 rounded-full border border-indigo-500/40 bg-zinc-900/95 px-4 py-1.5 text-xs font-medium text-indigo-200 shadow-lg backdrop-blur">
+          {resumeToast}
+        </div>
+      )}
+
+      {/* Tiroir latéral de sélection de chapitres */}
+      {showDrawer && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/65 backdrop-blur-xs">
+          <button
+            type="button"
+            aria-label="Fermer la liste des chapitres"
+            className="flex-1 cursor-default"
+            onClick={() => setShowDrawer(false)}
+          />
+          <aside className="flex h-full w-full max-w-xs flex-col border-l border-zinc-800 bg-zinc-950 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
+              <h2 className="text-sm font-bold text-zinc-100">
+                Chapitres ({chapters.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowDrawer(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="border-b border-zinc-800 p-3">
+              <input
+                type="search"
+                value={chapterQuery}
+                onChange={(e) => setChapterQuery(e.target.value)}
+                placeholder="Filtrer par numéro..."
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-2">
+              {filteredChapters.map(({ ch, idx }) => {
+                const isActive = idx === activeIndex;
+                const isRead = ch.number <= (Number(manga.last_read_chapter) || 0);
+                return (
+                  <button
+                    key={ch.url}
+                    type="button"
+                    onClick={() => goToChapterIndex(idx)}
+                    className={`mb-1 flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition ${
+                      isActive
+                        ? 'bg-indigo-600 font-semibold text-white'
+                        : isRead
+                          ? 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100'
+                          : 'text-zinc-100 hover:bg-zinc-900'
+                    }`}
+                  >
+                    <span className="truncate">{ch.title}</span>
+                    {isRead && !isActive && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />}
+                  </button>
+                );
+              })}
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Zone de lecture principale */}
+      {loadingChapters || loadingPages ? (
+        <main className="flex min-h-screen flex-col items-center justify-center gap-3 pt-14 text-zinc-400">
+          <Loader2 className="h-7 w-7 animate-spin text-indigo-400" />
+          <p className="text-sm">
+            {loadingChapters ? 'Chargement des chapitres...' : 'Chargement des planches...'}
+          </p>
+        </main>
+      ) : error ? (
+        <main className="mx-auto max-w-xl px-4 pt-28">
+          <div className="flex flex-col items-center rounded-2xl border border-red-500/30 bg-red-950/25 p-8 text-center">
+            <AlertCircle className="h-8 w-8 text-red-400" />
+            <p className="mt-3 text-sm font-medium text-red-200">{error}</p>
+            <button
+              type="button"
+              onClick={onBack}
+              className="mt-4 rounded-lg bg-zinc-800 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-700"
+            >
+              Retour
+            </button>
+          </div>
+        </main>
+      ) : pages.length === 0 ? (
+        <main className="pt-28 text-center text-sm text-zinc-400">
+          Aucune planche détectée pour ce chapitre.
+        </main>
+      ) : isPagedMode ? (
+        /* Mode 1 Page ou 2 Pages (Manga classique) */
+        <main
+          onClick={handlePagedCanvasClick}
+          className="flex min-h-screen cursor-pointer flex-col items-center justify-center px-2 pb-16 pt-14"
+        >
+          <div className="flex max-w-full items-center justify-center gap-1">
+            {visiblePagedIndices.map((idx) => (
+              <ReaderImage
+                key={`${activeChapter?.url}-${idx}`}
+                url={pages[idx]}
+                referer={referer}
+                pageIndex={idx}
+                imgFilter={imgFilter}
+                paged
+              />
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-zinc-600">
+            Clic {mangaRtl ? 'gauche = suivante · droite = précédente' : 'droite = suivante · gauche = précédente'} · centre = barres
+          </p>
+        </main>
+      ) : (
+        /* Mode Webtoon (Vertical continu sans marge) */
+        <main
+          onClick={() => {
+            if (showSettings) setShowSettings(false);
+            else setShowHud((v) => !v);
+          }}
+          className="mx-auto min-h-screen cursor-pointer pb-24 pt-14"
+          style={{ maxWidth: activeWidth.maxWidth }}
+        >
+          <div className="flex flex-col gap-0">
+            {pages.map((url, idx) => (
+              <ReaderImage
+                key={`${activeChapter?.url}-${idx}`}
+                url={url}
+                referer={referer}
+                pageIndex={idx}
+                priorityCenterIndex={priorityCenterIndex}
+                imgFilter={imgFilter}
+                onRegisterRef={registerPageNode}
+              />
+            ))}
+          </div>
+
+          {/* Fin de chapitre : navigation directe */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mx-4 my-10 flex flex-col items-center gap-4 rounded-2xl border border-zinc-800 bg-zinc-900/80 p-6 text-center"
+          >
+            <p className="text-sm font-medium text-zinc-300">
+              Fin du {activeChapter?.title}
+            </p>
+            <div className="flex flex-wrap justify-center gap-3">
+              {hasPrev && (
+                <button
+                  type="button"
+                  onClick={() => goToChapterIndex(activeIndex - 1)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-zinc-700"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Précédent
+                </button>
+              )}
+
+              {hasNext ? (
+                <button
+                  type="button"
+                  onClick={() => goToChapterIndex(activeIndex + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-500"
+                >
+                  Suivant ({chapters[activeIndex + 1].title})
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
+                >
+                  Dernier chapitre atteint · Retour
+                </button>
+              )}
+            </div>
+          </div>
+        </main>
+      )}
+
+      {/* Barre inférieure flottante */}
+      <footer
+        className={`fixed inset-x-0 bottom-0 z-30 border-t border-zinc-800/80 bg-zinc-950/92 backdrop-blur transition-transform duration-200 ${
+          showHud ? 'translate-y-0' : 'translate-y-full'
+        }`}
+      >
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!hasPrev}
+              onClick={() => goToChapterIndex(activeIndex - 1)}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              <span className="hidden sm:inline">Ch. préc.</span>
+            </button>
+
+            {isPagedMode && pages.length > 0 && (
+              <button
+                type="button"
+                onClick={mangaRtl ? goNextPage : goPrevPage}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-white"
+              >
+                {mangaRtl ? 'P. suiv.' : 'P. préc.'}
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-col items-center text-center">
+            <div className="flex items-center gap-2 text-xs font-semibold text-zinc-100">
+              <span>{activeChapter ? activeChapter.title : '—'}</span>
+              {pages.length > 0 && (
+                <>
+                  <span className="text-zinc-600">·</span>
+                  <span className="text-zinc-300">
+                    Page {currentPage}/{pages.length}
+                  </span>
+                  <span className="hidden text-zinc-600 sm:inline">·</span>
+                  <span className="hidden text-indigo-400 sm:inline">
+                    {Math.round(scrollPercent)}%
+                  </span>
+                </>
+              )}
+            </div>
+            <span className="text-[10px] text-zinc-500">
+              {saveState === 'saving'
+                ? 'Sauvegarde...'
+                : saveState === 'saved'
+                  ? 'Progression enregistrée'
+                  : isPagedMode
+                    ? `Flèches ← / → pour tourner les pages (${mangaRtl ? 'sens Manga' : 'sens G→D'})`
+                    : 'Flèches ← / → pour changer de chapitre'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {isPagedMode && pages.length > 0 && (
+              <button
+                type="button"
+                onClick={mangaRtl ? goPrevPage : goNextPage}
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:border-zinc-700 hover:text-white"
+              >
+                {mangaRtl ? 'P. préc.' : 'P. suiv.'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={!hasNext}
+              onClick={() => goToChapterIndex(activeIndex + 1)}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+            >
+              <span className="hidden sm:inline">Ch. suiv.</span>
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

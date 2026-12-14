@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    color-scheme: dark;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #09090b;
+    color: #f4f4f5;
+  }
+}
+
+/* Optimisation fluidité 60 FPS appliquée uniquement aux planches sous la ligne de flottaison */
+.reader-page-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 1200px;
+}
+
+/* Scrollbar discrète adaptée au mode sombre */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #09090b;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f3f46;
+}
