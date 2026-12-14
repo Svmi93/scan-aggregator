@@ -6,7 +6,7 @@ import {
   getChaptersFromSource,
   getPagesFromSource,
 } from '../sources/index.js';
-import { lookupMangaMetadata, fetchDiscoverCatalog } from '../utils/metadata.js';
+import { lookupMangaMetadata, fetchDiscoverCatalog, translateTextToFrench } from '../utils/metadata.js';
 import {
   DEFAULT_DOMAINS,
   getAllSourceDomains,
@@ -141,6 +141,24 @@ router.get('/discover', async (req, res) => {
     res.json(catalog);
   } catch (err) {
     res.status(502).json({ error: err.message || 'Impossible de charger le catalogue Découvrir.' });
+  }
+});
+
+/**
+ * POST /api/translate
+ * Traduit un synopsis anglais vers le français à la demande (avec cache 12h).
+ */
+router.post('/translate', async (req, res) => {
+  const text = String(req.body?.text || '').trim();
+  if (text.length < 5) {
+    return res.status(400).json({ error: 'Texte trop court pour être traduit.' });
+  }
+
+  try {
+    const result = await translateTextToFrench(text);
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Impossible de traduire ce texte.' });
   }
 });
 

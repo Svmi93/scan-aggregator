@@ -10,6 +10,9 @@ import {
   updateLibraryMeta,
   importLibraryItems,
   deleteLibraryItem,
+  getReadingHistory,
+  recordReadingHistory,
+  clearReadingHistory,
 } from '../db/database.js';
 import { getSourceByName, getChaptersFromSource } from '../sources/index.js';
 import { runWithConcurrency } from '../utils/http.js';
@@ -146,6 +149,66 @@ router.post('/refresh', async (_req, res, next) => {
       updated,
       errors,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/library/history
+ */
+router.get('/history', async (req, res, next) => {
+  try {
+    const limit = Number.parseInt(req.query.limit || '30', 10) || 30;
+    const items = await getReadingHistory(limit);
+    res.json({ items, total: items.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/library/history
+ */
+router.post('/history', async (req, res, next) => {
+  try {
+    const {
+      library_id,
+      manga_title,
+      cover_url,
+      preferred_source,
+      chapter_number,
+      chapter_title,
+      chapter_url,
+    } = req.body || {};
+
+    if (!library_id || !manga_title || !preferred_source || !chapter_url) {
+      return res.status(400).json({ error: 'Champs obligatoires manquants pour l’historique.' });
+    }
+
+    await recordReadingHistory({
+      library_id: Number.parseInt(library_id, 10),
+      manga_title: String(manga_title).trim(),
+      cover_url: cover_url || null,
+      preferred_source: String(preferred_source).trim(),
+      chapter_number: Number(chapter_number) || 0,
+      chapter_title: chapter_title ? String(chapter_title).trim() : null,
+      chapter_url: String(chapter_url).trim(),
+    });
+
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * DELETE /api/library/history
+ */
+router.delete('/history', async (_req, res, next) => {
+  try {
+    await clearReadingHistory();
+    res.status(204).send();
   } catch (err) {
     next(err);
   }
@@ -296,6 +359,11 @@ router.patch('/:id', async (req, res) => {
     official_chapters,
     external_url,
     is_favorite,
+    rating,
+    personal_note,
+    tags,
+    reading_mode,
+    reading_direction,
     status,
   } = req.body || {};
 
@@ -315,6 +383,11 @@ router.patch('/:id', async (req, res) => {
       official_chapters,
       external_url,
       is_favorite,
+      rating,
+      personal_note,
+      tags,
+      reading_mode,
+      reading_direction,
       status,
     });
 

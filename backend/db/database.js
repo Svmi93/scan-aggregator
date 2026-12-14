@@ -205,6 +205,11 @@ export async function initDatabase() {
         official_chapters INTEGER,
         external_url TEXT,
         is_favorite INTEGER NOT NULL DEFAULT 0,
+        rating INTEGER NOT NULL DEFAULT 0,
+        personal_note TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT '[]',
+        reading_mode TEXT,
+        reading_direction TEXT,
         status TEXT NOT NULL DEFAULT 'READING' CHECK(status IN ('READING', 'PLAN_TO_READ', 'COMPLETED')),
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       )
@@ -212,6 +217,21 @@ export async function initDatabase() {
 
     await db.execute('CREATE INDEX IF NOT EXISTS idx_library_updated_at ON library(updated_at DESC)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_library_status ON library(status)');
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS reading_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        library_id INTEGER NOT NULL,
+        manga_title TEXT NOT NULL,
+        cover_url TEXT,
+        preferred_source TEXT NOT NULL,
+        chapter_number REAL NOT NULL DEFAULT 0,
+        chapter_title TEXT,
+        chapter_url TEXT NOT NULL,
+        read_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_history_read_at ON reading_history(read_at DESC, id DESC)');
 
     await db.execute(`
       CREATE TABLE IF NOT EXISTS settings (
@@ -231,6 +251,11 @@ export async function initDatabase() {
       ['official_chapters', 'ALTER TABLE library ADD COLUMN official_chapters INTEGER'],
       ['external_url', 'ALTER TABLE library ADD COLUMN external_url TEXT'],
       ['is_favorite', 'ALTER TABLE library ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0'],
+      ['rating', 'ALTER TABLE library ADD COLUMN rating INTEGER NOT NULL DEFAULT 0'],
+      ['personal_note', "ALTER TABLE library ADD COLUMN personal_note TEXT NOT NULL DEFAULT ''"],
+      ['tags', "ALTER TABLE library ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'"],
+      ['reading_mode', 'ALTER TABLE library ADD COLUMN reading_mode TEXT'],
+      ['reading_direction', 'ALTER TABLE library ADD COLUMN reading_direction TEXT'],
     ];
 
     for (const [col, sql] of migrations) {
@@ -266,10 +291,52 @@ export async function setSetting(key, value) {
   });
 }
 
+const VALID_READING_MODES = new Set(['webtoon', 'single', 'double']);
+const VALID_READING_DIRECTIONS = new Set(['ltr', 'rtl']);
+
+function sanitizeTags(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = raw.split(',');
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean = String(item || '').trim().slice(0, 32);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+function normalizeLibraryRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    rating: Math.min(5, Math.max(0, Number.parseInt(row.rating, 10) || 0)),
+    personal_note: typeof row.personal_note === 'string' ? row.personal_note : '',
+    tags: sanitizeTags(row.tags),
+    reading_mode: VALID_READING_MODES.has(row.reading_mode) ? row.reading_mode : null,
+    reading_direction: VALID_READING_DIRECTIONS.has(row.reading_direction) ? row.reading_direction : null,
+  };
+}
+
 export async function getAllLibrary() {
   await initDatabase();
   const res = await db.execute('SELECT * FROM library ORDER BY updated_at DESC, id DESC');
-  return res.rows;
+  return res.rows.map(normalizeLibraryRow);
 }
 
 export async function getLibraryById(id) {
@@ -278,7 +345,7 @@ export async function getLibraryById(id) {
     sql: 'SELECT * FROM library WHERE id = ?',
     args: [id],
   });
-  return res.rows[0] || null;
+  return normalizeLibraryRow(res.rows[0] || null);
 }
 
 export async function getLibraryByUrl(mangaUrl) {
@@ -287,7 +354,7 @@ export async function getLibraryByUrl(mangaUrl) {
     sql: 'SELECT * FROM library WHERE manga_url = ?',
     args: [mangaUrl],
   });
-  return res.rows[0] || null;
+  return normalizeLibraryRow(res.rows[0] || null);
 }
 
 export async function getReadingItems() {
@@ -295,7 +362,7 @@ export async function getReadingItems() {
   const res = await db.execute(
     "SELECT * FROM library WHERE status = 'READING' ORDER BY updated_at DESC"
   );
-  return res.rows;
+  return res.rows.map(normalizeLibraryRow);
 }
 
 export async function upsertLibraryItem({
@@ -443,6 +510,11 @@ export async function updateLibraryMeta(
     official_chapters,
     external_url,
     is_favorite,
+    rating,
+    personal_note,
+    tags,
+    reading_mode,
+    reading_direction,
     status,
   }
 ) {
@@ -461,6 +533,27 @@ export async function updateLibraryMeta(
 
   const favValue =
     is_favorite !== undefined && is_favorite !== null ? (is_favorite ? 1 : 0) : null;
+  const ratingValue =
+    rating !== undefined && rating !== null
+      ? Math.min(5, Math.max(0, Number.parseInt(rating, 10) || 0))
+      : null;
+  const noteValue =
+    personal_note !== undefined && personal_note !== null
+      ? String(personal_note).slice(0, 1000)
+      : null;
+  const tagsValue = tags !== undefined && tags !== null ? JSON.stringify(sanitizeTags(tags)) : null;
+  const modeValue =
+    reading_mode !== undefined
+      ? VALID_READING_MODES.has(reading_mode)
+        ? reading_mode
+        : null
+      : undefined;
+  const dirValue =
+    reading_direction !== undefined
+      ? VALID_READING_DIRECTIONS.has(reading_direction)
+        ? reading_direction
+        : null
+      : undefined;
 
   await db.execute({
     sql: `
@@ -480,6 +573,11 @@ export async function updateLibraryMeta(
         official_chapters = COALESCE(?, official_chapters),
         external_url = COALESCE(?, external_url),
         is_favorite = COALESCE(?, is_favorite),
+        rating = COALESCE(?, rating),
+        personal_note = COALESCE(?, personal_note),
+        tags = COALESCE(?, tags),
+        reading_mode = CASE WHEN ? = 1 THEN ? ELSE reading_mode END,
+        reading_direction = CASE WHEN ? = 1 THEN ? ELSE reading_direction END,
         status = COALESCE(?, status),
         updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
@@ -500,6 +598,13 @@ export async function updateLibraryMeta(
         : null,
       external_url ?? null,
       favValue,
+      ratingValue,
+      noteValue,
+      tagsValue,
+      modeValue !== undefined ? 1 : 0,
+      modeValue ?? null,
+      dirValue !== undefined ? 1 : 0,
+      dirValue ?? null,
       status ?? null,
       id,
     ],
@@ -529,6 +634,12 @@ export async function importLibraryItems(items) {
     }
 
     const safeStatus = VALID_STATUSES.has(raw.status) ? raw.status : 'READING';
+    const safeRating = Math.min(5, Math.max(0, Number.parseInt(raw.rating, 10) || 0));
+    const safeNote = typeof raw.personal_note === 'string' ? raw.personal_note.slice(0, 1000) : '';
+    const safeTags = JSON.stringify(sanitizeTags(raw.tags));
+    const safeMode = VALID_READING_MODES.has(raw.reading_mode) ? raw.reading_mode : null;
+    const safeDir = VALID_READING_DIRECTIONS.has(raw.reading_direction) ? raw.reading_direction : null;
+
     statements.push({
       sql: `
         INSERT INTO library (
@@ -546,9 +657,14 @@ export async function importLibraryItems(items) {
           official_chapters,
           external_url,
           is_favorite,
+          rating,
+          personal_note,
+          tags,
+          reading_mode,
+          reading_direction,
           status,
           updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
         ON CONFLICT(manga_url) DO UPDATE SET
           title = COALESCE(excluded.title, library.title),
           cover_url = COALESCE(excluded.cover_url, library.cover_url),
@@ -560,6 +676,11 @@ export async function importLibraryItems(items) {
           official_chapters = COALESCE(excluded.official_chapters, library.official_chapters),
           external_url = COALESCE(excluded.external_url, library.external_url),
           is_favorite = MAX(library.is_favorite, excluded.is_favorite),
+          rating = MAX(library.rating, excluded.rating),
+          personal_note = CASE WHEN LENGTH(excluded.personal_note) > 0 THEN excluded.personal_note ELSE library.personal_note END,
+          tags = CASE WHEN excluded.tags != '[]' THEN excluded.tags ELSE library.tags END,
+          reading_mode = COALESCE(excluded.reading_mode, library.reading_mode),
+          reading_direction = COALESCE(excluded.reading_direction, library.reading_direction),
           status = excluded.status
       `,
       args: [
@@ -579,6 +700,11 @@ export async function importLibraryItems(items) {
           : null,
         raw.external_url || null,
         raw.is_favorite ? 1 : 0,
+        safeRating,
+        safeNote,
+        safeTags,
+        safeMode,
+        safeDir,
         safeStatus,
         typeof raw.updated_at === 'string' ? raw.updated_at : null,
       ],
@@ -590,6 +716,79 @@ export async function importLibraryItems(items) {
   }
 
   return { imported: statements.length, skipped };
+}
+
+export async function getReadingHistory(limit = 30) {
+  await initDatabase();
+  const safeLimit = Math.min(60, Math.max(1, Number.parseInt(limit, 10) || 30));
+  const res = await db.execute({
+    sql: 'SELECT * FROM reading_history ORDER BY read_at DESC, id DESC LIMIT ?',
+    args: [safeLimit],
+  });
+  return res.rows;
+}
+
+export async function recordReadingHistory({
+  library_id,
+  manga_title,
+  cover_url = null,
+  preferred_source,
+  chapter_number = 0,
+  chapter_title = null,
+  chapter_url,
+}) {
+  await initDatabase();
+  if (!library_id || !manga_title || !preferred_source || !chapter_url) return null;
+
+  // Évite les doublons si le même chapitre est réouvert : on met simplement à jour la date
+  const existing = await db.execute({
+    sql: 'SELECT id FROM reading_history WHERE library_id = ? AND chapter_url = ? ORDER BY id DESC LIMIT 1',
+    args: [library_id, chapter_url],
+  });
+
+  if (existing.rows[0]?.id) {
+    await db.execute({
+      sql: `
+        UPDATE reading_history
+        SET manga_title = ?, cover_url = COALESCE(?, cover_url), chapter_title = COALESCE(?, chapter_title), read_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `,
+      args: [manga_title, cover_url, chapter_title, existing.rows[0].id],
+    });
+  } else {
+    await db.execute({
+      sql: `
+        INSERT INTO reading_history (
+          library_id, manga_title, cover_url, preferred_source, chapter_number, chapter_title, chapter_url, read_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `,
+      args: [
+        library_id,
+        manga_title,
+        cover_url,
+        preferred_source,
+        Number(chapter_number) || 0,
+        chapter_title || null,
+        chapter_url,
+      ],
+    });
+
+    // Garde au maximum les 60 dernières entrées pour rester léger sur Turso
+    await db.execute(`
+      DELETE FROM reading_history
+      WHERE id NOT IN (
+        SELECT id FROM reading_history ORDER BY read_at DESC, id DESC LIMIT 60
+      )
+    `);
+  }
+
+  return true;
+}
+
+export async function clearReadingHistory() {
+  await initDatabase();
+  await db.execute('DELETE FROM reading_history');
+  return true;
 }
 
 function replaceOriginIfMatching(rawUrl, targetOrigin, onlyIfMatchesHost = null) {

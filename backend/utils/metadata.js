@@ -18,6 +18,11 @@ const discoverCache = new TTLCache({
   defaultTtlMs: 15 * 60 * 1000, // 15 minutes
 });
 
+const translateCache = new TTLCache({
+  maxEntries: 150,
+  defaultTtlMs: 12 * 60 * 60 * 1000, // 12 heures
+});
+
 const GENRE_FR = {
   Action: 'Action',
   Adventure: 'Aventure',
@@ -605,4 +610,77 @@ export async function fetchDiscoverCatalog({ category = 'trending', genre = '', 
 
   discoverCache.set(cacheKey, payload);
   return { ...payload, cached: false };
+}
+
+/**
+ * Traduit un texte (ex. synopsis AniList EN) vers le français avec cache 12h.
+ * Utilise l'endpoint public Google Translate GTX + fallback MyMemory (0 clé API).
+ */
+export async function translateTextToFrench(rawText) {
+  const clean = String(rawText || '').trim().slice(0, 3000);
+  if (!clean) {
+    throw new Error('Texte vide à traduire.');
+  }
+
+  const cached = translateCache.get(clean);
+  if (cached) {
+    return { translated: cached, cached: true };
+  }
+
+  // 1. Google Translate endpoint public GTX (rapide et gère bien les paragraphes)
+  try {
+    const { data } = await httpClient.get('https://translate.googleapis.com/translate_a/single', {
+      params: {
+        client: 'gtx',
+        sl: 'auto',
+        tl: 'fr',
+        dt: 't',
+        q: clean,
+      },
+      timeout: 7000,
+    });
+
+    if (Array.isArray(data) && Array.isArray(data[0])) {
+      const translated = data[0]
+        .map((seg) => (Array.isArray(seg) ? seg[0] : ''))
+        .join('')
+        .trim();
+      if (translated) {
+        translateCache.set(clean, translated);
+        return { translated, cached: false };
+      }
+    }
+  } catch {
+    // Fallback MyMemory ci-dessous
+  }
+
+  // 2. Fallback MyMemory (par morceaux <= 450 caractères)
+  const chunks = [];
+  let cursor = clean;
+  while (cursor.length > 0) {
+    if (cursor.length <= 450) {
+      chunks.push(cursor);
+      break;
+    }
+    let cut = cursor.lastIndexOf('. ', 450);
+    if (cut < 120) cut = cursor.lastIndexOf(' ', 450);
+    if (cut < 80) cut = 450;
+    chunks.push(cursor.slice(0, cut + 1).trim());
+    cursor = cursor.slice(cut + 1).trim();
+  }
+
+  const translatedParts = [];
+  for (const part of chunks.slice(0, 6)) {
+    const { data } = await httpClient.get('https://api.mymemory.translated.net/get', {
+      params: { q: part, langpair: 'en|fr' },
+      timeout: 7000,
+    });
+    const text = data?.responseData?.translatedText;
+    if (!text) throw new Error('Traduction indisponible pour le moment.');
+    translatedParts.push(text.trim());
+  }
+
+  const translated = translatedParts.join(' ').trim();
+  translateCache.set(clean, translated);
+  return { translated, cached: false };
 }

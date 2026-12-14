@@ -23,6 +23,9 @@ import {
   BookMarked,
   Flame,
   Trophy,
+  Dices,
+  Tag,
+  StickyNote,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 
@@ -137,6 +140,8 @@ export default function Library({
 }) {
   const [filter, setFilter] = useState('ALL'); // ALL | FAVORITES | READING | PLAN_TO_READ | COMPLETED
   const [pubFilter, setPubFilter] = useState('ALL');
+  const [selectedTag, setSelectedTag] = useState('');
+  const [randomPick, setRandomPick] = useState(null);
   const [sortBy, setSortBy] = useState('recent');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState(() => {
@@ -206,6 +211,20 @@ export default function Library({
     return activeReading || items.find((i) => i.status === 'READING') || items[0];
   }, [items]);
 
+  // Collections / Tags uniques présents dans la bibliothèque
+  const allTags = useMemo(() => {
+    const map = new Map();
+    for (const item of items) {
+      if (!Array.isArray(item.tags)) continue;
+      for (const t of item.tags) {
+        const key = String(t).toLowerCase();
+        if (!map.has(key)) map.set(key, { label: t, count: 0 });
+        map.get(key).count++;
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'fr'));
+  }, [items]);
+
   const visibleItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
@@ -213,10 +232,19 @@ export default function Library({
       if (filter === 'FAVORITES' && !item.is_favorite) return false;
       if (filter !== 'ALL' && filter !== 'FAVORITES' && item.status !== filter) return false;
       if (pubFilter !== 'ALL' && item.publication_status !== pubFilter) return false;
+      if (selectedTag) {
+        const hasTag =
+          Array.isArray(item.tags) &&
+          item.tags.some((t) => String(t).toLowerCase() === selectedTag.toLowerCase());
+        if (!hasTag) return false;
+      }
       if (q) {
         const matchTitle = item.title.toLowerCase().includes(q);
         const matchSource = item.preferred_source.toLowerCase().includes(q);
-        if (!matchTitle && !matchSource) return false;
+        const matchNote = String(item.personal_note || '').toLowerCase().includes(q);
+        const matchTag =
+          Array.isArray(item.tags) && item.tags.some((t) => t.toLowerCase().includes(q));
+        if (!matchTitle && !matchSource && !matchNote && !matchTag) return false;
       }
       return true;
     });
@@ -227,6 +255,10 @@ export default function Library({
       if (sortBy === 'recent') {
         const favDiff = (b.is_favorite ? 1 : 0) - (a.is_favorite ? 1 : 0);
         if (favDiff !== 0) return favDiff;
+      } else if (sortBy === 'rating') {
+        const ra = Number(a.rating) || 0;
+        const rb = Number(b.rating) || 0;
+        if (rb !== ra) return rb - ra;
       } else if (sortBy === 'latest_release') {
         const ta = a.latest_chapter_date ? Date.parse(a.latest_chapter_date) : 0;
         const tb = b.latest_chapter_date ? Date.parse(b.latest_chapter_date) : 0;
@@ -254,7 +286,22 @@ export default function Library({
     });
 
     return sorted;
-  }, [items, filter, pubFilter, searchQuery, sortBy]);
+  }, [items, filter, pubFilter, selectedTag, searchQuery, sortBy]);
+
+  function handleRandomPick() {
+    if (items.length === 0) return;
+    // Priorité à "À lire", sinon séries non terminées, sinon toute la bibliothèque
+    const planPool = items.filter((i) => i.status === 'PLAN_TO_READ');
+    const activePool = items.filter((i) => i.status !== 'COMPLETED');
+    const pool = planPool.length > 0 ? planPool : activePool.length > 0 ? activePool : items;
+    if (pool.length === 1) {
+      setRandomPick(pool[0]);
+      return;
+    }
+    const candidates = randomPick ? pool.filter((i) => i.id !== randomPick.id) : pool;
+    const chosen = candidates[Math.floor(Math.random() * candidates.length)] || pool[0];
+    setRandomPick(chosen);
+  }
 
   function startEditingChapter(item) {
     setEditingId(item.id);
@@ -484,6 +531,17 @@ export default function Library({
 
           <button
             type="button"
+            onClick={handleRandomPick}
+            disabled={items.length === 0}
+            title="Tirer une œuvre au hasard (priorité à ta liste À lire)"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-600 hover:text-white disabled:opacity-40"
+          >
+            <Dices className="h-3.5 w-3.5" />
+            Quoi lire ?
+          </button>
+
+          <button
+            type="button"
             onClick={onRefresh}
             disabled={refreshing || stats.READING === 0}
             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-indigo-500/60 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
@@ -522,6 +580,63 @@ export default function Library({
           />
         </div>
       </div>
+
+      {/* Carte tirage au sort "Quoi lire ?" */}
+      {randomPick && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-indigo-500/40 bg-indigo-950/30 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600/25 text-indigo-300">
+              <Dices className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-indigo-300">
+                Suggestion aléatoire {randomPick.status === 'PLAN_TO_READ' ? '· Liste À lire' : ''}
+              </p>
+              <p className="truncate text-sm font-bold text-white">{randomPick.title}</p>
+              <p className="text-xs text-zinc-400">
+                {randomPick.preferred_source}
+                {Number(randomPick.latest_available_chapter) > 0
+                  ? ` · ${randomPick.latest_available_chapter} ch. dispo`
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onOpenReader(randomPick, getResumeMeta(randomPick).resumeMode)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              Lire
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenDetail(randomPick)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:border-indigo-500"
+            >
+              Fiche
+            </button>
+            <button
+              type="button"
+              onClick={handleRandomPick}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:text-white"
+            >
+              <Dices className="h-3.5 w-3.5" />
+              Autre
+            </button>
+            <button
+              type="button"
+              onClick={() => setRandomPick(null)}
+              aria-label="Fermer la suggestion"
+              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Notices */}
       {refreshSummary && (
@@ -640,6 +755,9 @@ export default function Library({
                 <option value="alpha" className="bg-zinc-900">
                   Titre (A → Z)
                 </option>
+                <option value="rating" className="bg-zinc-900">
+                  Mieux notés (★)
+                </option>
                 <option value="progress" className="bg-zinc-900">
                   Progression (%)
                 </option>
@@ -678,6 +796,45 @@ export default function Library({
           </div>
         )}
       </div>
+
+      {/* Filtre par collections / tags perso */}
+      {allTags.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500">
+            <Tag className="h-3 w-3" />
+            Collections :
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedTag('')}
+            className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition ${
+              !selectedTag
+                ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-200'
+                : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            Toutes
+          </button>
+          {allTags.map((t) => {
+            const active = selectedTag.toLowerCase() === t.label.toLowerCase();
+            return (
+              <button
+                key={t.label}
+                type="button"
+                onClick={() => setSelectedTag(active ? '' : t.label)}
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition ${
+                  active
+                    ? 'border-indigo-500/60 bg-indigo-500/20 text-indigo-200'
+                    : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                }`}
+              >
+                {t.label}{' '}
+                <span className="text-[10px] opacity-70">{t.count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* 4. Grille des œuvres */}
       {loading ? (
@@ -727,6 +884,7 @@ export default function Library({
               onClick={() => {
                 setFilter('ALL');
                 setPubFilter('ALL');
+                setSelectedTag('');
                 setSearchQuery('');
               }}
               className="mt-4 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
@@ -778,11 +936,16 @@ export default function Library({
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black via-black/75 to-transparent" />
 
                   {/* Badge +N en haut à gauche */}
-                  {meta.unreadCount > 0 && (
+                  {meta.unreadCount > 0 ? (
                     <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[11px] font-bold text-zinc-950 shadow">
                       <Sparkles className="h-3 w-3" />+{meta.unreadCount}
                     </span>
-                  )}
+                  ) : Number(item.rating) > 0 ? (
+                    <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[11px] font-bold text-amber-300 backdrop-blur">
+                      <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                      {item.rating}
+                    </span>
+                  ) : null}
 
                   {/* Bouton Favori ⭐ en haut à droite */}
                   <button
@@ -944,7 +1107,38 @@ export default function Library({
                             {PUB_STATUS_PILLS[item.publication_status].label}
                           </span>
                         )}
+                        {Number(item.rating) > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                            <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
+                            {item.rating}/5
+                          </span>
+                        )}
                       </div>
+
+                      {Array.isArray(item.tags) && item.tags.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {item.tags.slice(0, 3).map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => setSelectedTag(tag)}
+                              className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.2 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/20"
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {item.personal_note && (
+                        <p
+                          title={item.personal_note}
+                          className="mt-1 flex items-center gap-1 truncate text-[11px] italic text-zinc-400"
+                        >
+                          <StickyNote className="h-3 w-3 shrink-0 text-zinc-500" />
+                          <span className="truncate">{item.personal_note}</span>
+                        </p>
+                      )}
 
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                         {releaseInfo ? (

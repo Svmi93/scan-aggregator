@@ -69,6 +69,16 @@ export const api = {
   importLibrary: (payload) =>
     request('/library/import', { method: 'POST', body: JSON.stringify(payload) }),
 
+  getHistory: (limit = 30) => request(`/library/history?limit=${limit}`),
+
+  addHistory: (payload) =>
+    request('/library/history', { method: 'POST', body: JSON.stringify(payload) }),
+
+  clearHistory: () => request('/library/history', { method: 'DELETE' }),
+
+  translate: (text) =>
+    request('/translate', { method: 'POST', body: JSON.stringify({ text }) }),
+
   getSources: () => request('/sources'),
 
   search: (query) => request(`/search?q=${encodeURIComponent(query)}`),

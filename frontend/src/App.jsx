@@ -3,6 +3,7 @@ import {
   BookMarked,
   Compass,
   Globe,
+  History,
   Library as LibraryIcon,
   LogOut,
   Palette,
@@ -18,6 +19,7 @@ import Reader from './components/Reader.jsx';
 import DomainsModal from './components/DomainsModal.jsx';
 import MobileModal from './components/MobileModal.jsx';
 import ThemeModal from './components/ThemeModal.jsx';
+import HistoryModal from './components/HistoryModal.jsx';
 import LoginScreen from './components/LoginScreen.jsx';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -38,6 +40,7 @@ export default function App() {
   const [showDomainsModal, setShowDomainsModal] = useState(false);
   const [showMobileModal, setShowMobileModal] = useState(false);
   const [showThemeModal, setShowThemeModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [accentTheme, setAccentTheme] = useState(() => {
     try {
       return localStorage.getItem('scan-theme-accent') || 'indigo';
@@ -182,6 +185,18 @@ export default function App() {
       ).length,
     [libraryItems]
   );
+
+  const allLibraryTags = useMemo(() => {
+    const seen = new Map();
+    for (const item of libraryItems) {
+      if (!Array.isArray(item.tags)) continue;
+      for (const t of item.tags) {
+        const key = String(t).toLowerCase();
+        if (!seen.has(key)) seen.set(key, t);
+      }
+    }
+    return Array.from(seen.values());
+  }, [libraryItems]);
 
   const upsertLocalLibraryItem = useCallback((saved) => {
     if (!saved?.id) return;
@@ -451,6 +466,36 @@ export default function App() {
     [ensureInLibrary, upsertLocalLibraryItem]
   );
 
+  const handleUpdateMeta = useCallback(
+    async (id, patch) => {
+      try {
+        const updated = await api.updateLibraryItem(id, patch);
+        upsertLocalLibraryItem(updated);
+      } catch (err) {
+        setBannerError(err.message || 'Impossible de mettre à jour cette fiche.');
+      }
+    },
+    [upsertLocalLibraryItem]
+  );
+
+  const handleOpenHistoryEntry = useCallback(
+    (entry) => {
+      const existing = libraryItems.find((i) => i.id === entry.library_id);
+      if (!existing) {
+        setBannerError('Cette œuvre n’est plus dans votre bibliothèque.');
+        return;
+      }
+      setReaderOrigin('library');
+      setReaderState({
+        manga: existing,
+        mode: 'chapter',
+        initialChapterUrl: entry.chapter_url,
+      });
+      setView('reader');
+    },
+    [libraryItems]
+  );
+
   const handleToggleFavorite = useCallback(
     async (manga) => {
       if (!manga?.id) return;
@@ -580,13 +625,24 @@ export default function App() {
             {/* Boutons utilitaires (toujours compacts sur mobile) */}
             <button
               type="button"
+              onClick={() => setShowHistoryModal(true)}
+              title="Historique de lecture"
+              aria-label="Historique de lecture"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-white xl:px-2.5 xl:py-1.5"
+            >
+              <History className="h-3.5 w-3.5 text-zinc-300" />
+              <span className="hidden xl:inline">Historique</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowThemeModal(true)}
               title="Thème & Mode OLED"
               aria-label="Apparence et thème"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-white lg:px-2.5 lg:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-indigo-500/50 hover:text-white xl:px-2.5 xl:py-1.5"
             >
               <Palette className="h-3.5 w-3.5 text-indigo-400" />
-              <span className="hidden lg:inline">Thème</span>
+              <span className="hidden xl:inline">Thème</span>
             </button>
 
             <button
@@ -594,10 +650,10 @@ export default function App() {
               onClick={() => setShowMobileModal(true)}
               title="Synchro PC ↔ Mobile (Turso & Termux)"
               aria-label="Synchro PC et Mobile"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white lg:px-2.5 lg:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/50 hover:text-white xl:px-2.5 xl:py-1.5"
             >
               <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="hidden lg:inline">Mobile</span>
+              <span className="hidden xl:inline">Mobile</span>
             </button>
 
             <button
@@ -605,10 +661,10 @@ export default function App() {
               onClick={() => setShowDomainsModal(true)}
               title="Configurer les domaines des sources (ex. .tv → .org)"
               aria-label="Configurer les domaines des sources"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white lg:px-2.5 lg:py-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 p-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white xl:px-2.5 xl:py-1.5"
             >
               <Globe className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Domaines</span>
+              <span className="hidden xl:inline">Domaines</span>
             </button>
 
             {authState.authEnabled && (
@@ -739,6 +795,7 @@ export default function App() {
           <MangaDetail
             manga={detailManga}
             sourceDomains={sourceDomains}
+            allLibraryTags={allLibraryTags}
             onBack={() => setView(detailOrigin)}
             onOpenChapter={handleOpenChapterFromDetail}
             onResumeReading={handleResumeFromDetail}
@@ -746,6 +803,7 @@ export default function App() {
             onStatusChange={handleStatusChange}
             onSetManualChapter={handleSetManualChapter}
             onToggleFavorite={handleToggleFavorite}
+            onUpdateMeta={handleUpdateMeta}
             onSwitchSource={handleSwitchSource}
             onMangaUpdated={upsertLocalLibraryItem}
           />
@@ -770,6 +828,13 @@ export default function App() {
         onChangeAccent={setAccentTheme}
         onToggleOled={setOledMode}
         onClose={() => setShowThemeModal(false)}
+      />
+
+      <HistoryModal
+        open={showHistoryModal}
+        sourceDomains={sourceDomains}
+        onClose={() => setShowHistoryModal(false)}
+        onOpenEntry={handleOpenHistoryEntry}
       />
     </div>
   );

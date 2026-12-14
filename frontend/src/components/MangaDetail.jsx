@@ -18,8 +18,23 @@ import {
   BookmarkCheck,
   ArrowLeftRight,
   Sparkles,
+  Languages,
+  AlertTriangle,
+  Download,
+  Trash2,
+  WifiOff,
+  Tag,
+  StickyNote,
+  X,
 } from 'lucide-react';
 import { api } from '../api/client.js';
+import {
+  downloadOfflineChapter,
+  listOfflineChaptersForManga,
+  deleteOfflineChapter,
+  deleteOfflineByManga,
+  formatBytes,
+} from '../utils/offlineCache.js';
 
 const STATUS_LABELS = {
   READING: 'En cours',
@@ -122,12 +137,14 @@ function getFreshnessStyle(freshness) {
 export default function MangaDetail({
   manga,
   sourceDomains = {},
+  allLibraryTags = [],
   onBack,
   onOpenChapter,
   onResumeReading,
   onAddToLibrary,
   onStatusChange,
   onToggleFavorite,
+  onUpdateMeta,
   onSetManualChapter,
   onSwitchSource,
   onMangaUpdated,
@@ -147,6 +164,18 @@ export default function MangaDetail({
   const [alternativeSources, setAlternativeSources] = useState([]);
   const [switchingUrl, setSwitchingUrl] = useState(null);
   const [expandSynopsis, setExpandSynopsis] = useState(false);
+  const [translatedSynopsis, setTranslatedSynopsis] = useState(null);
+  const [showTranslated, setShowTranslated] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translateError, setTranslateError] = useState(null);
+  const [noteDraft, setNoteDraft] = useState(manga.personal_note || '');
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteSavedOk, setNoteSavedOk] = useState(false);
+  const [newTagInput, setNewTagInput] = useState('');
+  const [offlineInfo, setOfflineInfo] = useState({ urls: new Set(), count: 0, totalBytes: 0 });
+  const [downloadingUrl, setDownloadingUrl] = useState(null);
+  const [downloadProgress, setDownloadProgress] = useState(null); // { label, done, total }
+  const [offlineError, setOfflineError] = useState(null);
   const [metadata, setMetadata] = useState(() =>
     manga.publication_status
       ? {
@@ -160,6 +189,25 @@ export default function MangaDetail({
   const [loadingMeta, setLoadingMeta] = useState(false);
 
   const isExternalSource = String(manga.preferred_source).toLowerCase() === 'japscan';
+
+  useEffect(() => {
+    setNoteDraft(manga.personal_note || '');
+  }, [manga.id, manga.personal_note]);
+
+  useEffect(() => {
+    setTranslatedSynopsis(null);
+    setShowTranslated(false);
+    setTranslateError(null);
+  }, [manga.title, manga.manga_url]);
+
+  const refreshOfflineList = useCallback(async () => {
+    const info = await listOfflineChaptersForManga(manga.manga_url);
+    setOfflineInfo(info);
+  }, [manga.manga_url]);
+
+  useEffect(() => {
+    refreshOfflineList();
+  }, [refreshOfflineList]);
 
   const fetchChapters = useCallback(
     async ({ refresh = false } = {}) => {
@@ -449,6 +497,188 @@ export default function MangaDetail({
     pubDisplayLabel = `Terminé · ${officialCount} ${isTomeFormat ? 'tomes' : 'ch.'} officiels`;
   }
 
+  // Détecteur de trous dans les chapitres (uniquement pour les chapitres entiers, hors tomes)
+  const missingGaps = useMemo(() => {
+    const intNums = Array.from(
+      new Set(
+        chapters
+          .filter((ch) => ch.kind !== 'tome' && Number.isInteger(ch.number) && ch.number >= 1)
+          .map((ch) => ch.number)
+      )
+    ).sort((a, b) => a - b);
+
+    if (intNums.length < 3) return { ranges: [], totalMissing: 0 };
+
+    const ranges = [];
+    let totalMissing = 0;
+    for (let i = 1; i < intNums.length; i++) {
+      const diff = intNums[i] - intNums[i - 1];
+      if (diff > 1) {
+        const start = intNums[i - 1] + 1;
+        const end = intNums[i] - 1;
+        const count = end - start + 1;
+        // Ignore un énorme trou au début s'il s'agit d'une série mixte tomes + chapitres tardifs
+        if (count > 80 && i === 1) continue;
+        totalMissing += count;
+        ranges.push(start === end ? `Ch. ${start}` : `Ch. ${start}–${end}`);
+      }
+    }
+    return { ranges, totalMissing };
+  }, [chapters]);
+
+  async function handleTranslateSynopsis() {
+    if (!metadata?.description) return;
+    if (translatedSynopsis) {
+      setShowTranslated((v) => !v);
+      return;
+    }
+    setTranslating(true);
+    setTranslateError(null);
+    try {
+      const res = await api.translate(metadata.description);
+      setTranslatedSynopsis(res.translated);
+      setShowTranslated(true);
+      setExpandSynopsis(true);
+    } catch (err) {
+      setTranslateError(err.message || 'Traduction indisponible.');
+    } finally {
+      setTranslating(false);
+    }
+  }
+
+  async function handleRate(nextStar) {
+    if (!manga.id || !onUpdateMeta) return;
+    const current = Number(manga.rating) || 0;
+    const target = current === nextStar ? 0 : nextStar;
+    await onUpdateMeta(manga.id, { rating: target });
+  }
+
+  async function handleSaveNote(e) {
+    e?.preventDefault();
+    if (!manga.id || !onUpdateMeta) return;
+    setSavingNote(true);
+    setNoteSavedOk(false);
+    try {
+      await onUpdateMeta(manga.id, { personal_note: noteDraft.trim() });
+      setNoteSavedOk(true);
+      setTimeout(() => setNoteSavedOk(false), 2000);
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  async function handleAddTag(rawTag) {
+    if (!manga.id || !onUpdateMeta) return;
+    const clean = String(rawTag || '').trim().slice(0, 32);
+    if (!clean) return;
+    const current = Array.isArray(manga.tags) ? manga.tags : [];
+    if (current.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+      setNewTagInput('');
+      return;
+    }
+    setNewTagInput('');
+    await onUpdateMeta(manga.id, { tags: [...current, clean] });
+  }
+
+  async function handleRemoveTag(tagToRemove) {
+    if (!manga.id || !onUpdateMeta) return;
+    const current = Array.isArray(manga.tags) ? manga.tags : [];
+    await onUpdateMeta(manga.id, {
+      tags: current.filter((t) => t.toLowerCase() !== tagToRemove.toLowerCase()),
+    });
+  }
+
+  async function handleDownloadSingle(ch) {
+    if (downloadingUrl) return;
+    setOfflineError(null);
+    setDownloadingUrl(ch.url);
+    setDownloadProgress({ label: ch.title || `Ch. ${ch.number}`, done: 0, total: 1 });
+    try {
+      await downloadOfflineChapter({
+        mangaUrl: manga.manga_url,
+        mangaTitle: manga.title,
+        source: manga.preferred_source,
+        chapter: ch,
+        onProgress: (done, total) => {
+          setDownloadProgress({ label: ch.title || `Ch. ${ch.number}`, done, total });
+        },
+      });
+      await refreshOfflineList();
+    } catch (err) {
+      setOfflineError(`Échec téléchargement ${ch.title} : ${err.message}`);
+    } finally {
+      setDownloadingUrl(null);
+      setDownloadProgress(null);
+    }
+  }
+
+  async function handleDeleteSingleOffline(ch) {
+    await deleteOfflineChapter(ch.url);
+    await refreshOfflineList();
+  }
+
+  async function handleDownloadNextBatch(count = 5) {
+    if (downloadingUrl || chapters.length === 0) return;
+    setOfflineError(null);
+    const candidates = chapters
+      .filter((ch) => ch.number > (Number(manga.last_read_chapter) || 0) && !offlineInfo.urls.has(ch.url))
+      .slice(0, count);
+
+    if (candidates.length === 0) {
+      setOfflineError('Les 5 prochains chapitres sont déjà téléchargés (ou aucun chapitre non lu).');
+      return;
+    }
+
+    for (let i = 0; i < candidates.length; i++) {
+      const ch = candidates[i];
+      setDownloadingUrl(ch.url);
+      setDownloadProgress({
+        label: `[${i + 1}/${candidates.length}] ${ch.title || `Ch. ${ch.number}`}`,
+        done: 0,
+        total: 1,
+      });
+      try {
+        await downloadOfflineChapter({
+          mangaUrl: manga.manga_url,
+          mangaTitle: manga.title,
+          source: manga.preferred_source,
+          chapter: ch,
+          onProgress: (done, total) => {
+            setDownloadProgress({
+              label: `[${i + 1}/${candidates.length}] ${ch.title || `Ch. ${ch.number}`}`,
+              done,
+              total,
+            });
+          },
+        });
+        await refreshOfflineList();
+      } catch (err) {
+        setOfflineError(`Arrêté sur ${ch.title} : ${err.message}`);
+        break;
+      }
+    }
+
+    setDownloadingUrl(null);
+    setDownloadProgress(null);
+  }
+
+  async function handleClearAllOfflineForManga() {
+    await deleteOfflineByManga(manga.manga_url);
+    await refreshOfflineList();
+  }
+
+  const displayedSynopsis =
+    showTranslated && translatedSynopsis ? translatedSynopsis : metadata?.description;
+  const looksEnglish =
+    Boolean(metadata?.description) &&
+    (metadata?.provider === 'AniList' ||
+      metadata?.provider === 'MyAnimeList' ||
+      /\b(the|and|with|his|her|world|after|when|from)\b/i.test(metadata.description));
+  const currentTags = Array.isArray(manga.tags) ? manga.tags : [];
+  const suggestedTags = allLibraryTags
+    .filter((t) => !currentTags.some((ct) => ct.toLowerCase() === t.toLowerCase()))
+    .slice(0, 6);
+
   return (
     <div className="space-y-6">
       {/* Barre retour */}
@@ -591,21 +821,47 @@ export default function MangaDetail({
                 </div>
               )}
 
-              {/* Synopsis repliable */}
-              {metadata?.description && (
+              {/* Synopsis repliable + bouton Traduire en FR */}
+              {displayedSynopsis && (
                 <div className="max-w-2xl text-xs leading-relaxed text-zinc-400">
                   <p className={expandSynopsis ? 'whitespace-pre-line' : 'line-clamp-3'}>
-                    {metadata.description}
+                    {displayedSynopsis}
                   </p>
-                  {metadata.description.length > 180 && (
-                    <button
-                      type="button"
-                      onClick={() => setExpandSynopsis((v) => !v)}
-                      className="mt-1 font-medium text-indigo-400 hover:text-indigo-300"
-                    >
-                      {expandSynopsis ? 'Réduire le synopsis' : 'Lire la suite'}
-                    </button>
-                  )}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                    {displayedSynopsis.length > 180 && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandSynopsis((v) => !v)}
+                        className="font-medium text-indigo-400 hover:text-indigo-300"
+                      >
+                        {expandSynopsis ? 'Réduire le synopsis' : 'Lire la suite'}
+                      </button>
+                    )}
+
+                    {(looksEnglish || translatedSynopsis) && (
+                      <button
+                        type="button"
+                        disabled={translating}
+                        onClick={handleTranslateSynopsis}
+                        className="inline-flex items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-900/80 px-2 py-0.5 text-[11px] font-medium text-zinc-300 transition hover:border-indigo-500/60 hover:text-white disabled:opacity-50"
+                      >
+                        {translating ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Languages className="h-3 w-3 text-indigo-400" />
+                        )}
+                        {translating
+                          ? 'Traduction...'
+                          : showTranslated && translatedSynopsis
+                            ? 'Voir l’original'
+                            : 'Traduire en FR'}
+                      </button>
+                    )}
+
+                    {translateError && (
+                      <span className="text-[11px] text-amber-400">{translateError}</span>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -768,6 +1024,141 @@ export default function MangaDetail({
         </div>
       </section>
 
+      {/* Bloc perso : Note 1-5★, Mémo libre & Collections/Tags (synchronisé Turso) */}
+      {manga.id && (
+        <section className="grid grid-cols-1 gap-4 rounded-2xl border border-zinc-800/90 bg-zinc-900/45 p-4 lg:grid-cols-3">
+          {/* Note perso */}
+          <div className="space-y-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+              Ma note
+            </span>
+            <div className="flex items-center gap-1">
+              {[1, 2, 3, 4, 5].map((star) => {
+                const active = star <= (Number(manga.rating) || 0);
+                return (
+                  <button
+                    key={star}
+                    type="button"
+                    onClick={() => handleRate(star)}
+                    title={`Noter ${star}/5 (recliquer pour effacer)`}
+                    aria-label={`Noter ${star} sur 5`}
+                    className={`rounded-lg p-1 transition ${
+                      active
+                        ? 'text-amber-400 hover:scale-110'
+                        : 'text-zinc-600 hover:text-amber-300'
+                    }`}
+                  >
+                    <Star className={`h-5 w-5 ${active ? 'fill-amber-400' : ''}`} />
+                  </button>
+                );
+              })}
+              {Number(manga.rating) > 0 && (
+                <span className="ml-1.5 text-xs font-semibold text-amber-300">
+                  {manga.rating}/5
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Mémo personnel */}
+          <form onSubmit={handleSaveNote} className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                <StickyNote className="h-3.5 w-3.5" />
+                Mémo perso
+              </span>
+              {noteSavedOk && (
+                <span className="text-[11px] font-medium text-emerald-400">Enregistré ✓</span>
+              )}
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder="Ex : Reprendre à l'arc tournoi, super dessin..."
+                maxLength={500}
+                className="min-w-0 flex-1 rounded-lg border border-zinc-800 bg-zinc-950/80 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={savingNote || noteDraft.trim() === (manga.personal_note || '').trim()}
+                className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
+              >
+                {savingNote ? '...' : 'OK'}
+              </button>
+            </div>
+          </form>
+
+          {/* Collections / Tags perso */}
+          <div className="space-y-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+              <Tag className="h-3.5 w-3.5" />
+              Mes collections
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {currentTags.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/15 px-2.5 py-0.5 text-[11px] font-medium text-indigo-200"
+                >
+                  {tag}
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveTag(tag)}
+                    aria-label={`Retirer le tag ${tag}`}
+                    className="rounded-full hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleAddTag(newTagInput);
+                }}
+                className="inline-flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  value={newTagInput}
+                  onChange={(e) => setNewTagInput(e.target.value)}
+                  placeholder="+ Collection..."
+                  maxLength={32}
+                  className="w-28 rounded-full border border-zinc-800 bg-zinc-950/80 px-2.5 py-0.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                />
+                {newTagInput.trim() && (
+                  <button
+                    type="submit"
+                    className="rounded-full bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-indigo-500"
+                  >
+                    +
+                  </button>
+                )}
+              </form>
+            </div>
+
+            {suggestedTags.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                <span className="text-[10px] text-zinc-500">Existantes :</span>
+                {suggestedTags.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => handleAddTag(t)}
+                    className="rounded-full border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-400 transition hover:border-indigo-500/50 hover:text-zinc-200"
+                  >
+                    + {t}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Panneau de changement de source sans perte de progression */}
       {showSourceSwitcher && (
         <section className="space-y-3 rounded-2xl border border-indigo-500/30 bg-indigo-950/20 p-4">
@@ -863,12 +1254,47 @@ export default function MangaDetail({
       {/* Liste des chapitres / tomes avec dates */}
       <section className="space-y-3">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="text-base font-bold text-zinc-100">
-            Liste des {unitPlural} {chapters.length > 0 ? `(${chapters.length})` : ''}
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-bold text-zinc-100">
+              Liste des {unitPlural} {chapters.length > 0 ? `(${chapters.length})` : ''}
+            </h2>
+            {offlineInfo.count > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-950/40 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                <WifiOff className="h-3 w-3" />
+                {offlineInfo.count} hors-ligne ({formatBytes(offlineInfo.totalBytes)})
+                <button
+                  type="button"
+                  onClick={handleClearAllOfflineForManga}
+                  title="Supprimer les chapitres hors-ligne de cette œuvre"
+                  className="ml-0.5 text-emerald-400/80 hover:text-red-300"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+          </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 sm:w-52">
+          <div className="flex flex-wrap items-center gap-2">
+            {!isExternalSource && chapters.length > 0 && (
+              <button
+                type="button"
+                disabled={Boolean(downloadingUrl)}
+                onClick={() => handleDownloadNextBatch(5)}
+                title="Télécharger les 5 prochains chapitres non lus pour lire sans connexion"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/60 hover:text-emerald-200 disabled:opacity-50"
+              >
+                {downloadingUrl ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <Download className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                {downloadProgress
+                  ? `${downloadProgress.label} (${downloadProgress.done}/${downloadProgress.total})`
+                  : 'Télécharger 5 prochains'}
+              </button>
+            )}
+
+            <div className="relative flex-1 sm:w-48">
               <Search
                 aria-hidden="true"
                 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
@@ -893,6 +1319,48 @@ export default function MangaDetail({
             </button>
           </div>
         </div>
+
+        {/* Alerte de chapitres manquants détectés sur la source */}
+        {missingGaps.totalMissing > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-950/25 px-3.5 py-2.5 text-xs text-amber-200">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                <strong>
+                  {missingGaps.totalMissing} chapitre{missingGaps.totalMissing > 1 ? 's' : ''} manquant
+                  {missingGaps.totalMissing > 1 ? 's' : ''}
+                </strong>{' '}
+                détecté{missingGaps.totalMissing > 1 ? 's' : ''} sur {manga.preferred_source} :{' '}
+                <span className="text-amber-300/90">
+                  {missingGaps.ranges.slice(0, 6).join(', ')}
+                  {missingGaps.ranges.length > 6
+                    ? ` (+${missingGaps.ranges.length - 6} autres)`
+                    : ''}
+                </span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleSourceSwitcher}
+              className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+            >
+              Comparer d’autres sources
+            </button>
+          </div>
+        )}
+
+        {offlineError && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-950/30 px-3.5 py-2 text-xs text-amber-200">
+            <span>{offlineError}</span>
+            <button
+              type="button"
+              onClick={() => setOfflineError(null)}
+              className="text-amber-300 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {isExternalSource ? (
           <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-6 text-sm text-zinc-300">
@@ -931,6 +1399,8 @@ export default function MangaDetail({
               const isCurrent = lastRead > 0 && ch.number === lastRead;
               const isRead = lastRead > 0 && ch.number < lastRead;
               const isNew = !isRead && !isCurrent && dateInfo && dateInfo.diffDays < 7;
+              const isOffline = offlineInfo.urls.has(ch.url);
+              const isDownloadingThis = downloadingUrl === ch.url;
 
               return (
                 <div
@@ -980,8 +1450,8 @@ export default function MangaDetail({
                     )}
                   </button>
 
-                  {/* Date d'ajout + bouton marque-page 1 clic */}
-                  <div className="flex shrink-0 items-center gap-3">
+                  {/* Date d'ajout + hors-ligne + bouton marque-page 1 clic */}
+                  <div className="flex shrink-0 items-center gap-2">
                     <div className="flex flex-col items-end text-right">
                       {dateInfo ? (
                         <>
@@ -1002,6 +1472,33 @@ export default function MangaDetail({
                         <span className="text-xs text-zinc-600">—</span>
                       )}
                     </div>
+
+                    {isOffline ? (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSingleOffline(ch)}
+                        title="Disponible hors-ligne (cliquer pour supprimer du stockage local)"
+                        aria-label={`Supprimer ${ch.title} du stockage hors-ligne`}
+                        className="rounded-lg bg-emerald-500/15 p-1.5 text-emerald-400 transition hover:bg-red-500/20 hover:text-red-300"
+                      >
+                        <WifiOff className="h-3.5 w-3.5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Boolean(downloadingUrl)}
+                        onClick={() => handleDownloadSingle(ch)}
+                        title={`Télécharger ${ch.title} pour lire hors-ligne`}
+                        aria-label={`Télécharger ${ch.title} hors-ligne`}
+                        className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-700/80 hover:text-emerald-300 disabled:opacity-40"
+                      >
+                        {isDownloadingThis ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
 
                     <button
                       type="button"

@@ -15,8 +15,13 @@ import {
   ScrollText,
   FileImage,
   Columns2,
+  Play,
+  Pause,
+  WifiOff,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../api/client.js';
+import { getOfflineChapter, deleteOfflineChapter } from '../utils/offlineCache.js';
 
 const WIDTH_PRESETS = [
   { key: 'sm', label: 'S', maxWidth: '620px' },
@@ -65,8 +70,12 @@ function ReaderImage({
     paged ||
     Math.abs(pageIndex - priorityCenterIndex) <= 1 ||
     (priorityCenterIndex === 0 && pageIndex < 2);
-  const targetUrl = retryCount > 0 ? `${url}${url.includes('?') ? '&' : '?'}r=${retryCount}` : url;
-  const proxiedSrc = api.getProxyUrl(targetUrl, referer);
+  const isBlobUrl = typeof url === 'string' && url.startsWith('blob:');
+  const targetUrl =
+    isBlobUrl || retryCount === 0
+      ? url
+      : `${url}${url.includes('?') ? '&' : '?'}r=${retryCount}`;
+  const proxiedSrc = isBlobUrl ? targetUrl : api.getProxyUrl(targetUrl, referer);
 
   if (paged) {
     return failed ? (
@@ -164,9 +173,15 @@ export default function Reader({
   const [chapterQuery, setChapterQuery] = useState('');
   const [resumeToast, setResumeToast] = useState(null);
 
-  // Préférences de lecture persistées
-  const [readingMode, setReadingMode] = useState(() => readPref('scan-reader-mode', 'webtoon'));
-  const [mangaRtl, setMangaRtl] = useState(() => readPref('scan-reader-rtl', 'true') === 'true');
+  // Préférences de lecture persistées (priorité aux réglages propres à cette œuvre, sinon global)
+  const [readingMode, setReadingMode] = useState(
+    () => manga.reading_mode || readPref('scan-reader-mode', 'webtoon')
+  );
+  const [mangaRtl, setMangaRtl] = useState(() =>
+    manga.reading_direction
+      ? manga.reading_direction === 'rtl'
+      : readPref('scan-reader-rtl', 'true') === 'true'
+  );
   const [widthKey, setWidthKey] = useState(() => readPref('scan-reader-width', 'md'));
   const [brightness, setBrightness] = useState(() =>
     Math.min(100, Math.max(45, Number(readPref('scan-reader-brightness', '100')) || 100))
@@ -174,9 +189,20 @@ export default function Reader({
   const [warmFilter, setWarmFilter] = useState(
     () => readPref('scan-reader-warm', 'false') === 'true'
   );
+  const [autoScroll, setAutoScroll] = useState(false);
+  const [autoScrollSpeed, setAutoScrollSpeed] = useState(() =>
+    Math.min(10, Math.max(1, Number(readPref('scan-reader-autoscroll-speed', '4')) || 4))
+  );
+  const [autoDeleteOffline, setAutoDeleteOffline] = useState(
+    () => readPref('scan-offline-autodelete', 'true') !== 'false'
+  );
+  const [isOfflineChapter, setIsOfflineChapter] = useState(false);
 
   const pageNodesRef = useRef(new Map());
   const preloadedChapterUrlsRef = useRef(new Set());
+  const objectUrlsRef = useRef([]);
+  const loggedHistoryRef = useRef(new Set());
+  const finishedOfflineUrlsRef = useRef(new Set());
   const progressRef = useRef({
     chapterNumber: Number(manga.last_read_chapter) || 0,
     chapterUrl: manga.last_read_chapter_url || null,
@@ -309,7 +335,21 @@ export default function Reader({
         setActiveIndex(idx);
       } catch (err) {
         if (!cancelled) {
-          setError(err.message || 'Impossible de récupérer la liste des chapitres.');
+          // Secours hors-ligne : si on a téléchargé ce chapitre en IndexedDB, on l'ouvre sans réseau !
+          const fallbackUrl = initialChapterUrl || manga.last_read_chapter_url;
+          const offlineRec = fallbackUrl ? await getOfflineChapter(fallbackUrl) : null;
+          if (!cancelled && offlineRec) {
+            setChapters([
+              {
+                number: offlineRec.chapterNumber,
+                title: offlineRec.chapterTitle,
+                url: offlineRec.chapterUrl,
+              },
+            ]);
+            setActiveIndex(0);
+          } else {
+            setError(err.message || 'Impossible de récupérer la liste des chapitres.');
+          }
         }
       } finally {
         if (!cancelled) setLoadingChapters(false);
@@ -368,11 +408,31 @@ export default function Reader({
       }
 
       try {
-        const data = await api.getPages(manga.preferred_source, activeChapter.url);
+        // Libère les anciens Blob URLs avant de charger le nouveau chapitre
+        for (const u of objectUrlsRef.current) {
+          URL.revokeObjectURL(u);
+        }
+        objectUrlsRef.current = [];
+        setIsOfflineChapter(false);
+        setAutoScroll(false);
+
+        let loadedPages = [];
+        const offlineRecord = await getOfflineChapter(activeChapter.url);
         if (cancelled) return;
-        const loadedPages = data.pages || [];
+
+        if (offlineRecord && offlineRecord.blobs.length > 0) {
+          const urls = offlineRecord.blobs.map((b) => URL.createObjectURL(b));
+          objectUrlsRef.current = urls;
+          loadedPages = urls;
+          setIsOfflineChapter(true);
+        } else {
+          const data = await api.getPages(manga.preferred_source, activeChapter.url);
+          if (cancelled) return;
+          loadedPages = data.pages || [];
+          if (data.referer) setReferer(data.referer);
+        }
+
         setPages(loadedPages);
-        if (data.referer) setReferer(data.referer);
 
         const clampedPage = Math.min(Math.max(1, initialPage), Math.max(1, loadedPages.length));
         setCurrentPage(clampedPage);
@@ -384,6 +444,22 @@ export default function Reader({
           page: clampedPage,
           scrollPct: initialPct,
         });
+
+        // Enregistre dans l'historique de lecture (1 fois par chapitre ouvert)
+        if (manga?.id && !loggedHistoryRef.current.has(activeChapter.url)) {
+          loggedHistoryRef.current.add(activeChapter.url);
+          api
+            .addHistory({
+              library_id: manga.id,
+              manga_title: manga.title,
+              cover_url: manga.cover_url || null,
+              preferred_source: manga.preferred_source,
+              chapter_number: activeChapter.number,
+              chapter_title: activeChapter.title || null,
+              chapter_url: activeChapter.url,
+            })
+            .catch(() => {});
+        }
       } catch (err) {
         if (!cancelled) {
           setError(err.message || 'Impossible de charger les planches de ce chapitre.');
@@ -396,8 +472,12 @@ export default function Reader({
     loadPages();
     return () => {
       cancelled = true;
+      for (const u of objectUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+      objectUrlsRef.current = [];
     };
-  }, [activeChapter, manga.preferred_source, persistProgress]);
+  }, [activeChapter, manga.id, manga.title, manga.cover_url, manga.preferred_source, persistProgress]);
 
   // 3. Reprise exacte de la position (page/scroll) en mode Webtoon (et toast en mode Page)
   useEffect(() => {
@@ -532,10 +612,68 @@ export default function Reader({
     // Précharge silencieusement les 2 prochaines planches pour un tournage de page instantané
     const startIdx = currentPage - 1 + pageStep;
     for (let i = startIdx; i < Math.min(pages.length, startIdx + 2); i++) {
-      const img = new Image();
-      img.src = api.getProxyUrl(pages[i], referer);
+      if (typeof pages[i] === 'string' && !pages[i].startsWith('blob:')) {
+        const img = new Image();
+        img.src = api.getProxyUrl(pages[i], referer);
+      }
     }
   }, [isPagedMode, currentPage, pages, pageStep, referer]);
+
+  // 5b-bis. Marque un chapitre hors-ligne comme terminé (pour nettoyage auto au départ)
+  useEffect(() => {
+    if (!isOfflineChapter || !activeChapter?.url || !autoDeleteOffline) return;
+    const reachedEnd =
+      scrollPercent >= 95 || (isPagedMode && pages.length > 0 && currentPage >= pages.length);
+    if (reachedEnd) {
+      finishedOfflineUrlsRef.current.add(activeChapter.url);
+    }
+  }, [isOfflineChapter, activeChapter?.url, autoDeleteOffline, scrollPercent, isPagedMode, pages.length, currentPage]);
+
+  // Nettoyage effectif des chapitres hors-ligne terminés quand on quitte le lecteur
+  useEffect(() => {
+    return () => {
+      for (const url of finishedOfflineUrlsRef.current) {
+        deleteOfflineChapter(url);
+      }
+      finishedOfflineUrlsRef.current.clear();
+    };
+  }, []);
+
+  // 5b-ter. Défilement automatique fluide (mode Webtoon uniquement)
+  useEffect(() => {
+    if (!autoScroll || isPagedMode || pages.length === 0) return;
+
+    let rafId = null;
+    let lastTime = performance.now();
+    const pxPerSec = 28 + autoScrollSpeed * 24; // 52 px/s (1) à 268 px/s (10)
+
+    const tick = (now) => {
+      const dt = Math.min(0.1, (now - lastTime) / 1000);
+      lastTime = now;
+      const doc = document.documentElement;
+      const maxScroll = doc.scrollHeight - window.innerHeight;
+
+      if (window.scrollY >= maxScroll - 2) {
+        setAutoScroll(false);
+        return;
+      }
+
+      window.scrollBy(0, pxPerSec * dt);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const pauseOnUserInput = () => setAutoScroll(false);
+
+    window.addEventListener('wheel', pauseOnUserInput, { passive: true, once: true });
+    window.addEventListener('touchstart', pauseOnUserInput, { passive: true, once: true });
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      window.removeEventListener('wheel', pauseOnUserInput);
+      window.removeEventListener('touchstart', pauseOnUserInput);
+    };
+  }, [autoScroll, autoScrollSpeed, isPagedMode, pages.length]);
 
   // 5c. Préchargement discret du chapitre suivant à partir de 75 % (ou 3 dernières planches)
   useEffect(() => {
@@ -552,8 +690,8 @@ export default function Reader({
       .then((data) => {
         const nextPages = data?.pages || [];
         const nextReferer = data?.referer || referer;
-        // Précharge uniquement les 2 premières planches du chapitre suivant
-        for (const url of nextPages.slice(0, 2)) {
+        // Précharge les 3 premières planches du chapitre suivant
+        for (const url of nextPages.slice(0, 3)) {
           const img = new Image();
           img.src = api.getProxyUrl(url, nextReferer);
         }
@@ -615,6 +753,11 @@ export default function Reader({
           scrollPct: p.scrollPercent,
         });
       }
+      if (p.chapterUrl && finishedOfflineUrlsRef.current.has(p.chapterUrl)) {
+        deleteOfflineChapter(p.chapterUrl);
+        finishedOfflineUrlsRef.current.delete(p.chapterUrl);
+      }
+      setAutoScroll(false);
       pendingResumeRef.current = null;
       setActiveIndex(newIdx);
       setShowDrawer(false);
@@ -695,7 +838,15 @@ export default function Reader({
   function handleChangeReadingMode(nextMode) {
     const keepPage = progressRef.current.page || currentPage || 1;
     setReadingMode(nextMode);
+    setAutoScroll(false);
     writePref('scan-reader-mode', nextMode);
+
+    if (manga?.id) {
+      api
+        .updateLibraryItem(manga.id, { reading_mode: nextMode })
+        .then((u) => onProgressUpdated?.(u))
+        .catch(() => {});
+    }
 
     if (nextMode === 'webtoon' && pages.length > 0) {
       // Garde exactement la planche en cours quand on repasse en mode Webtoon
@@ -704,6 +855,17 @@ export default function Reader({
         const node = pageNodesRef.current.get(Math.min(pages.length - 1, Math.max(0, keepPage - 1)));
         node?.scrollIntoView({ block: 'start', behavior: 'instant' });
       });
+    }
+  }
+
+  function handleChangeDirection(nextRtl) {
+    setMangaRtl(nextRtl);
+    writePref('scan-reader-rtl', String(nextRtl));
+    if (manga?.id) {
+      api
+        .updateLibraryItem(manga.id, { reading_direction: nextRtl ? 'rtl' : 'ltr' })
+        .then((u) => onProgressUpdated?.(u))
+        .catch(() => {});
     }
   }
 
@@ -759,7 +921,18 @@ export default function Reader({
             </button>
 
             <div className="min-w-0">
-              <h1 className="truncate text-sm font-bold text-zinc-100">{manga.title}</h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="truncate text-sm font-bold text-zinc-100">{manga.title}</h1>
+                {isOfflineChapter && (
+                  <span
+                    title="Chapitre lu depuis le stockage local hors-ligne"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300"
+                  >
+                    <WifiOff className="h-2.5 w-2.5" />
+                    Hors-ligne
+                  </span>
+                )}
+              </div>
               <p className="truncate text-[11px] text-zinc-400">
                 {manga.preferred_source}
                 {activeChapter ? ` · ${activeChapter.title}` : ''}
@@ -781,6 +954,22 @@ export default function Reader({
                   </option>
                 ))}
               </select>
+            )}
+
+            {!isPagedMode && pages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAutoScroll((v) => !v)}
+                title={autoScroll ? 'Mettre en pause le défilement auto' : 'Défilement automatique'}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition ${
+                  autoScroll
+                    ? 'border-emerald-500/60 bg-emerald-600 text-white'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                }`}
+              >
+                {autoScroll ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                <span className="hidden md:inline">{autoScroll ? 'Pause' : 'Auto'}</span>
+              </button>
             )}
 
             <button
@@ -855,10 +1044,7 @@ export default function Reader({
                   <div className="flex gap-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        setMangaRtl(true);
-                        writePref('scan-reader-rtl', 'true');
-                      }}
+                      onClick={() => handleChangeDirection(true)}
                       className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                         mangaRtl
                           ? 'border-indigo-500 bg-indigo-600 text-white'
@@ -869,10 +1055,7 @@ export default function Reader({
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setMangaRtl(false);
-                        writePref('scan-reader-rtl', 'false');
-                      }}
+                      onClick={() => handleChangeDirection(false)}
                       className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
                         !mangaRtl
                           ? 'border-indigo-500 bg-indigo-600 text-white'
@@ -976,9 +1159,86 @@ export default function Reader({
                 </div>
               </div>
             </div>
+
+            {/* Ligne secondaire : Vitesse Auto-scroll + Nettoyage auto hors-ligne */}
+            <div className="mx-auto mt-3.5 flex max-w-5xl flex-wrap items-center justify-between gap-4 border-t border-zinc-800/70 pt-3">
+              {!isPagedMode && (
+                <div className="flex flex-1 items-center gap-3 min-w-[220px]">
+                  <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Vitesse auto-scroll
+                  </span>
+                  <input
+                    type="range"
+                    min="1"
+                    max="10"
+                    step="1"
+                    value={autoScrollSpeed}
+                    aria-label="Vitesse du défilement automatique"
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setAutoScrollSpeed(val);
+                      writePref('scan-reader-autoscroll-speed', val);
+                    }}
+                    className="h-2 flex-1 cursor-pointer accent-indigo-500"
+                  />
+                  <span className="w-8 text-right text-xs font-semibold text-zinc-200">
+                    {autoScrollSpeed}/10
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !autoDeleteOffline;
+                  setAutoDeleteOffline(next);
+                  writePref('scan-offline-autodelete', next);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                  autoDeleteOffline
+                    ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Trash2 className="h-3 w-3" />
+                Auto-suppression hors-ligne une fois lu : {autoDeleteOffline ? 'ON' : 'OFF'}
+              </button>
+            </div>
           </div>
         )}
       </header>
+
+      {/* Pill flottante de contrôle rapide quand l'auto-scroll tourne */}
+      {autoScroll && !isPagedMode && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="fixed bottom-16 right-4 z-40 flex items-center gap-2 rounded-full border border-indigo-500/40 bg-zinc-950/92 px-3 py-1.5 text-xs shadow-xl backdrop-blur"
+        >
+          <button
+            type="button"
+            onClick={() => setAutoScroll(false)}
+            className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-1 font-semibold text-white hover:bg-indigo-500"
+          >
+            <Pause className="h-3 w-3" />
+            Stop
+          </button>
+          <input
+            type="range"
+            min="1"
+            max="10"
+            step="1"
+            value={autoScrollSpeed}
+            aria-label="Vitesse auto-scroll"
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              setAutoScrollSpeed(val);
+              writePref('scan-reader-autoscroll-speed', val);
+            }}
+            className="h-1.5 w-20 cursor-pointer accent-indigo-500"
+          />
+          <span className="text-[11px] font-semibold text-zinc-300">{autoScrollSpeed}x</span>
+        </div>
+      )}
 
       {/* Toast de reprise exacte */}
       {resumeToast && (
@@ -1099,6 +1359,10 @@ export default function Reader({
         /* Mode Webtoon (Vertical continu sans marge) */
         <main
           onClick={() => {
+            if (autoScroll) {
+              setAutoScroll(false);
+              return;
+            }
             if (showSettings) setShowSettings(false);
             else setShowHud((v) => !v);
           }}
