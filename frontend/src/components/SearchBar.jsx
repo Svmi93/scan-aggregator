@@ -292,6 +292,11 @@ export default function SearchBar({
                         >
                           <div className="flex flex-wrap items-center gap-2 text-sm">
                             <span className="font-semibold text-zinc-100">{src.sourceName}</span>
+                            {src.variantLabel && (
+                              <span className="rounded-md border border-indigo-500/35 bg-indigo-500/15 px-1.5 py-0.5 text-[11px] font-medium text-indigo-300">
+                                {src.variantLabel}
+                              </span>
+                            )}
                             <span className="text-zinc-500">·</span>
                             <span
                               className={

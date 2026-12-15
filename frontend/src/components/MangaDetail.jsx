@@ -1353,10 +1353,8 @@ export default function MangaDetail({
           ) : (
             <div className="space-y-2">
               {alternativeSources.map((src) => {
-                const isCurrentSource =
-                  src.url === manga.manga_url ||
-                  (src.sourceName === manga.preferred_source &&
-                    src.title.toLowerCase() === manga.title.toLowerCase());
+                const normUrl = (u) => String(u || '').split('?')[0].replace(/\/+$/, '').toLowerCase();
+                const isCurrentSource = normUrl(src.url) === normUrl(manga.manga_url);
                 const isSwitching = switchingUrl === src.url;
 
                 return (
@@ -1370,6 +1368,11 @@ export default function MangaDetail({
                   >
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-semibold text-zinc-100">{src.sourceName}</span>
+                      {src.variantLabel && (
+                        <span className="rounded border border-indigo-500/35 bg-indigo-500/15 px-1.5 py-0.2 text-[10px] font-medium text-indigo-300">
+                          {src.variantLabel}
+                        </span>
+                      )}
                       <span className="text-zinc-500">·</span>
                       <span className="font-medium text-emerald-400">
                         {src.coverageLabel || `Ch. ${src.latestChapterNumber || src.latestTomeNumber || '?'}`}

@@ -4,13 +4,80 @@ import { getSourceBaseUrl, rewriteUrlToCurrentDomain } from '../config/domains.j
 
 const getBaseUrl = () => getSourceBaseUrl('Anime-Sama');
 
+function hasExplicitScanPath(url) {
+  const clean = String(url || '').split('?')[0].split('#')[0].replace(/\/+$/, '');
+  return /\/scan[^/]*\/[^/]+$/i.test(clean);
+}
+
 function toScanVfUrl(mangaUrl) {
   const resolved = rewriteUrlToCurrentDomain('Anime-Sama', mangaUrl);
   const clean = String(resolved).split('?')[0].split('#')[0].replace(/\/+$/, '');
-  if (/\/scan(?:[^/]*)\/vf$/i.test(clean)) {
+  if (hasExplicitScanPath(clean)) {
     return `${clean}/`;
   }
   return `${clean}/scan/vf/`;
+}
+
+function toCatalogueBaseUrl(mangaUrl) {
+  const resolved = rewriteUrlToCurrentDomain('Anime-Sama', mangaUrl);
+  const clean = String(resolved).split('?')[0].split('#')[0].replace(/\/+$/, '');
+  return `${clean.replace(/\/scan[^/]*\/[^/]+$/i, '')}/`;
+}
+
+function cleanVariantLabel(rawLabel) {
+  const text = String(rawLabel || '').trim();
+  if (!text) return null;
+  // "Scans (couleur)" -> "Couleur", "Scans (noir et blanc)" -> "Noir et blanc"
+  const paren = text.match(/^scans?\s*\(([^)]+)\)$/i);
+  if (paren && paren[1]) {
+    const inner = paren[1].trim();
+    return inner.charAt(0).toUpperCase() + inner.slice(1);
+  }
+  if (/^scans?$/i.test(text)) return null;
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * Extrait tous les panneaux scan (panneauScan("Nom", "chemin")) de la fiche /catalogue/<slug>/.
+ */
+async function fetchScanPanels(catalogueUrl) {
+  const baseUrl = getBaseUrl();
+  const catBase = toCatalogueBaseUrl(catalogueUrl);
+
+  try {
+    const { data: html } = await httpClient.get(catBase, {
+      headers: { Referer: `${baseUrl}/catalogue/` },
+      timeout: 6000,
+    });
+
+    const cleaned = html
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+
+    const panels = [];
+    const seen = new Set();
+    const regex = /panneauScan\(\s*["']([^"']+)["']\s*,\s*["']([^"']+)["']\s*\)/g;
+
+    for (const m of cleaned.matchAll(regex)) {
+      const rawLabel = m[1].trim();
+      const rawPath = m[2].trim().replace(/^\/+/, '').replace(/\/+$/, '');
+      if (!rawPath || rawPath === 'url') continue;
+
+      const panelUrl = `${catBase}${rawPath}/`;
+      if (seen.has(panelUrl)) continue;
+      seen.add(panelUrl);
+
+      panels.push({
+        rawLabel,
+        variantLabel: cleanVariantLabel(rawLabel),
+        url: panelUrl,
+      });
+    }
+
+    return panels;
+  } catch {
+    return [];
+  }
 }
 
 async function fetchChapterCountsByOeuvre(oeuvreName) {
@@ -20,7 +87,7 @@ async function fetchChapterCountsByOeuvre(oeuvreName) {
     const { data } = await httpClient.get(`${baseUrl}/s2/scans/get_nb_chap_et_img.php`, {
       params: { oeuvre: oeuvreName },
       headers: { Referer: `${baseUrl}/` },
-      timeout: 5000,
+      timeout: 6000,
     });
     if (
       data &&
@@ -38,17 +105,21 @@ async function fetchChapterCountsByOeuvre(oeuvreName) {
 }
 
 /**
- * Extrait les labels personnalisés (creerListe, newSP, newSPF) dans leur ordre exact
- * depuis le script inline de la page /scan/vf/ d'Anime-Sama.
+ * Extrait les labels personnalisés (creerListe, newSP, newSPF, finirListe) dans leur ordre exact
+ * depuis le script inline de la page /scan.../vf/ d'Anime-Sama.
+ * Chaque entrée correspond au dossier 1..totalFolders dans get_nb_chap_et_img.php.
  */
-function parseCustomLabels(html) {
-  // Ignore les commentaires /* ... */ pour ne pas parser la doc en commentaire
-  const cleaned = html.replace(/\/\*[\s\S]*?\*\//g, '');
-  const orderedLabels = [];
+function parseCustomEntries(html, totalFolders = 0) {
+  const cleaned = html
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '');
+
+  const entries = [];
   let hasCustomList = false;
+  let lastNumericChapter = 0;
 
   const tokenRegex =
-    /(creerListe)\(\s*(\d+)\s*,\s*(\d+)\s*\)|(newSPF?)\(\s*["']([^"']+)["']\s*\)/g;
+    /(creerListe)\(\s*(\d+)\s*,\s*(\d+)\s*\)|(newSPF?)\(\s*["']([^"']+)["']\s*\)|(finirListe)\(\s*(\d+)\s*\)/g;
 
   for (const m of cleaned.matchAll(tokenRegex)) {
     if (m[1] === 'creerListe') {
@@ -57,99 +128,151 @@ function parseCustomLabels(html) {
       const end = Number.parseInt(m[3], 10);
       if (Number.isFinite(start) && Number.isFinite(end) && end >= start && end - start < 5000) {
         for (let i = start; i <= end; i++) {
-          orderedLabels.push(`Chapitre ${i}`);
+          entries.push({ title: `Chapitre ${i}`, number: i, isSpecial: false });
+          lastNumericChapter = i;
         }
       }
     } else if (m[4]) {
       hasCustomList = true;
       const label = m[5].trim();
       if (label && label !== 'special') {
-        orderedLabels.push(m[4] === 'newSP' ? `Chapitre ${label}` : label);
+        const isSPF = m[4] === 'newSPF';
+        const numMatch = label.match(/(\d+(?:\.\d+)?)/);
+        const parsedNum = numMatch ? Number.parseFloat(numMatch[1]) : null;
+        const displayNum =
+          parsedNum !== null && Number.isFinite(parsedNum)
+            ? parsedNum
+            : lastNumericChapter + 0.5;
+        entries.push({
+          title: isSPF ? label : `Chapitre ${label}`,
+          number: displayNum,
+          isSpecial: parsedNum === null,
+        });
+        if (parsedNum !== null && Number.isFinite(parsedNum)) {
+          lastNumericChapter = parsedNum;
+        }
+      }
+    } else if (m[6] === 'finirListe') {
+      hasCustomList = true;
+      const startNum = Number.parseInt(m[7], 10);
+      if (Number.isFinite(startNum) && totalFolders > entries.length) {
+        const remaining = totalFolders - entries.length;
+        for (let offset = 0; offset < remaining; offset++) {
+          const chNum = startNum + offset;
+          entries.push({
+            title: `Chapitre ${chNum}`,
+            number: chNum,
+            isSpecial: false,
+          });
+          lastNumericChapter = chNum;
+        }
       }
     }
   }
 
   const isVolumeFormat =
     hasCustomList &&
-    orderedLabels.length > 0 &&
-    orderedLabels.every((l) => /^(?:volume|tome)\b/i.test(l));
+    entries.length > 0 &&
+    entries.every((e) => /^(?:volume|tome)\b/i.test(e.title));
 
-  return { spfLabels: hasCustomList ? orderedLabels : [], isVolumeFormat };
+  return { customEntries: hasCustomList ? entries : [], isVolumeFormat };
 }
 
-async function resolveOeuvreAndCounts(mangaUrl, fallbackTitle = '') {
-  const scanUrl = toScanVfUrl(mangaUrl);
-  let directCounts = null;
-
-  // Essai direct rapide avec le titre si fourni ; si <= 80 dossiers, on lit aussi /scan/vf/
-  // pour détecter de façon fiable les œuvres en volumes (ex: newSPF("Volume 1"))
-  if (fallbackTitle) {
-    directCounts = await fetchChapterCountsByOeuvre(fallbackTitle);
-    if (directCounts && Object.keys(directCounts).length > 80) {
-      return {
-        oeuvreName: fallbackTitle,
-        counts: directCounts,
-        scanUrl,
-        spfLabels: [],
-        isVolumeFormat: false,
-      };
-    }
-  }
-
-  // Lecture de la page /scan/vf/ pour récupérer le VRAI #titreOeuvre SANS .trim() et les labels newSPF/newSP
-  // (Anime-Sama utilise document.getElementById('titreOeuvre').innerHTML tel quel, espaces inclus !)
+async function resolvePanel(scanUrl, fallbackTitle = '') {
   const baseUrl = getBaseUrl();
   try {
     const { data: html } = await httpClient.get(scanUrl, {
       headers: { Referer: `${baseUrl}/catalogue/` },
-      timeout: 6000,
+      timeout: 6500,
     });
     const $ = cheerio.load(html);
     const rawOeuvreName = $('#titreOeuvre').text() || fallbackTitle;
-    const { spfLabels, isVolumeFormat } = parseCustomLabels(html);
 
     let oeuvreName = rawOeuvreName;
-    let counts =
-      directCounts && rawOeuvreName === fallbackTitle
-        ? directCounts
-        : await fetchChapterCountsByOeuvre(rawOeuvreName);
+    let counts = await fetchChapterCountsByOeuvre(rawOeuvreName);
 
-    // Essai de secours si trim ou non-trim diffère
     if (!counts && rawOeuvreName.trim() !== rawOeuvreName) {
       counts = await fetchChapterCountsByOeuvre(rawOeuvreName.trim());
       if (counts) oeuvreName = rawOeuvreName.trim();
     }
 
-    if (!counts && directCounts) {
-      counts = directCounts;
-      oeuvreName = fallbackTitle;
+    if (!counts && fallbackTitle && fallbackTitle !== rawOeuvreName) {
+      counts = await fetchChapterCountsByOeuvre(fallbackTitle);
+      if (counts) oeuvreName = fallbackTitle;
     }
 
-    return { oeuvreName, counts, scanUrl, spfLabels, isVolumeFormat };
+    const validKeys = counts
+      ? Object.entries(counts)
+          .filter(([k, v]) => Number.isFinite(Number.parseFloat(k)) && (Number.parseInt(v, 10) || 0) > 0)
+          .map(([k]) => Number.parseFloat(k))
+      : [];
+    const totalFolders = validKeys.length;
+    const { customEntries, isVolumeFormat } = parseCustomEntries(html, totalFolders);
+
+    return { oeuvreName, counts, scanUrl, customEntries, isVolumeFormat };
   } catch {
     return {
       oeuvreName: fallbackTitle,
-      counts: directCounts,
+      counts: null,
       scanUrl,
-      spfLabels: [],
+      customEntries: [],
       isVolumeFormat: false,
     };
   }
 }
 
-function summarizeCounts(counts) {
-  if (!counts) return { latestChapterNumber: 0, totalChapters: 0 };
+function summarizeResolved({ counts, customEntries, isVolumeFormat }) {
+  if (!counts) return { latestChapterNumber: 0, latestTomeNumber: 0, totalChapters: 0, unitKind: 'chapter' };
+
+  const sortedEntries = Object.entries(counts)
+    .map(([k, v]) => ({ key: k, folderNum: Number.parseFloat(k), pages: Number.parseInt(v, 10) || 0 }))
+    .filter((e) => Number.isFinite(e.folderNum) && e.pages > 0)
+    .sort((a, b) => a.folderNum - b.folderNum);
+
   let maxNum = 0;
-  let validCount = 0;
-  for (const [key, val] of Object.entries(counts)) {
-    const n = Number.parseFloat(key);
-    const pages = Number.parseInt(val, 10) || 0;
-    if (Number.isFinite(n) && pages > 0) {
-      validCount++;
-      if (n > maxNum) maxNum = n;
+  for (let i = 0; i < sortedEntries.length; i++) {
+    const mapped = customEntries[i];
+    const displayNum = mapped && !mapped.isSpecial ? mapped.number : sortedEntries[i].folderNum;
+    if (Number.isFinite(displayNum) && displayNum > maxNum) {
+      maxNum = displayNum;
     }
   }
-  return { latestChapterNumber: maxNum, totalChapters: validCount };
+
+  return {
+    latestChapterNumber: isVolumeFormat ? 0 : maxNum,
+    latestTomeNumber: isVolumeFormat ? maxNum : 0,
+    totalChapters: sortedEntries.length,
+    unitKind: isVolumeFormat ? 'tome' : 'chapter',
+  };
+}
+
+async function resolveOeuvreAndCounts(mangaUrl, fallbackTitle = '') {
+  const resolved = rewriteUrlToCurrentDomain('Anime-Sama', mangaUrl);
+
+  // Si l'URL pointe déjà vers une variante précise (/scan/vf/ ou /scan_noir-et-blanc/vf/), on la lit directement
+  if (hasExplicitScanPath(resolved)) {
+    return resolvePanel(toScanVfUrl(resolved), fallbackTitle);
+  }
+
+  // Ancienne URL générique (/catalogue/one-piece/) : vérifie s'il existe plusieurs panneaux et prend le plus complet
+  const panels = await fetchScanPanels(resolved);
+  if (panels.length > 1) {
+    const resolvedPanels = await Promise.all(
+      panels.map((p) => resolvePanel(p.url, fallbackTitle))
+    );
+    resolvedPanels.sort((a, b) => {
+      const sa = summarizeResolved(a);
+      const sb = summarizeResolved(b);
+      return (sb.latestChapterNumber || sb.latestTomeNumber) - (sa.latestChapterNumber || sa.latestTomeNumber);
+    });
+    if (resolvedPanels[0]?.counts) {
+      return resolvedPanels[0];
+    }
+  } else if (panels.length === 1) {
+    return resolvePanel(panels[0].url, fallbackTitle);
+  }
+
+  return resolvePanel(toScanVfUrl(resolved), fallbackTitle);
 }
 
 export const animesamaSource = {
@@ -187,7 +310,6 @@ export const animesamaSource = {
       if (!/^\/catalogue\/[^/]+\/$/.test(pathname)) return;
       if (seen.has(cleanUrl)) return;
 
-      // Extraction propre du titre sans les badges "Anime" / "Webtoon" / "Scans"
       const title =
         $(el).find('.as-carte-titre, h3, h2, h1, .card-title').first().text().trim() ||
         $(el).find('p').first().text().trim() ||
@@ -205,17 +327,42 @@ export const animesamaSource = {
     const enriched = [];
 
     await runWithConcurrency(topCandidates, 3, async (item) => {
-      const { counts, isVolumeFormat } = await resolveOeuvreAndCounts(item.url, item.title);
-      const { latestChapterNumber, totalChapters } = summarizeCounts(counts);
+      const panels = await fetchScanPanels(item.url);
+
+      if (panels.length > 0) {
+        const panelResults = await Promise.all(
+          panels.slice(0, 4).map(async (panel) => {
+            const resolved = await resolvePanel(panel.url, item.title);
+            const summary = summarizeResolved(resolved);
+            return {
+              title: item.title,
+              url: panel.url,
+              cover: item.cover,
+              sourceName: 'Anime-Sama',
+              variantLabel: panels.length > 1 ? panel.variantLabel || panel.rawLabel : panel.variantLabel,
+              ...summary,
+            };
+          })
+        );
+
+        for (const res of panelResults) {
+          if (res.totalChapters > 0 || panels.length === 1) {
+            enriched.push(res);
+          }
+        }
+        return;
+      }
+
+      // Fallback si panneauScan n'a pas été trouvé sur la page catalogue
+      const resolved = await resolvePanel(toScanVfUrl(item.url), item.title);
+      const summary = summarizeResolved(resolved);
       enriched.push({
         title: item.title,
-        url: item.url,
+        url: toScanVfUrl(item.url),
         cover: item.cover,
         sourceName: 'Anime-Sama',
-        latestChapterNumber: isVolumeFormat ? 0 : latestChapterNumber,
-        latestTomeNumber: isVolumeFormat ? latestChapterNumber : 0,
-        totalChapters,
-        unitKind: isVolumeFormat ? 'tome' : 'chapter',
+        variantLabel: null,
+        ...summary,
       });
     });
 
@@ -223,36 +370,43 @@ export const animesamaSource = {
   },
 
   async getChapters(mangaUrl) {
-    const { oeuvreName, counts, scanUrl, spfLabels, isVolumeFormat } =
+    const { oeuvreName, counts, scanUrl, customEntries, isVolumeFormat } =
       await resolveOeuvreAndCounts(mangaUrl);
     if (!counts) return [];
 
-    const chapters = [];
-    for (const [chapKey, pageCountRaw] of Object.entries(counts)) {
-      const number = Number.parseFloat(chapKey);
-      const pageCount = Number.parseInt(pageCountRaw, 10) || 0;
-      if (!Number.isFinite(number) || pageCount <= 0) continue;
+    const sortedFolders = Object.entries(counts)
+      .map(([chapKey, pageCountRaw]) => ({
+        chapKey,
+        folderNum: Number.parseFloat(chapKey),
+        pageCount: Number.parseInt(pageCountRaw, 10) || 0,
+      }))
+      .filter((f) => Number.isFinite(f.folderNum) && f.pageCount > 0)
+      .sort((a, b) => a.folderNum - b.folderNum);
+
+    const chapters = sortedFolders.map((folder, index) => {
+      const mapped = customEntries[index] || null;
+      const number = mapped ? mapped.number : folder.folderNum;
+      const title = mapped
+        ? mapped.title
+        : isVolumeFormat
+          ? `Volume ${folder.chapKey}`
+          : `Chapitre ${folder.chapKey}`;
 
       const params = new URLSearchParams({
         oeuvre: oeuvreName,
-        chap: chapKey,
-        count: String(pageCount),
+        chap: folder.chapKey,
+        count: String(folder.pageCount),
       });
 
-      const customLabel =
-        Number.isInteger(number) && number >= 1 && spfLabels[number - 1]
-          ? spfLabels[number - 1]
-          : null;
-
-      chapters.push({
+      return {
         number,
-        chapKey,
+        chapKey: folder.chapKey,
         kind: isVolumeFormat ? 'tome' : 'chapter',
-        title: customLabel || (isVolumeFormat ? `Volume ${chapKey}` : `Chapitre ${chapKey}`),
+        title,
         url: `${scanUrl}?${params.toString()}`,
         date: null,
-      });
-    }
+      };
+    });
 
     chapters.sort((a, b) => a.number - b.number);
 

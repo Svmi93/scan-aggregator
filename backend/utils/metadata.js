@@ -525,7 +525,10 @@ async function fetchFallbackFromSource(sourceName, mangaUrl) {
         .filter(Boolean);
       genres = translateGenres(rawGenres);
     } else if (lower === 'anime-sama') {
-      const resolved = rewriteUrlToCurrentDomain('Anime-Sama', url).replace(/\/scan\/vf\/?$/i, '/');
+      const resolved = rewriteUrlToCurrentDomain('Anime-Sama', url).replace(
+        /\/scan[^/]*\/[^/]+\/?$/i,
+        '/'
+      );
       const { data: html } = await httpClient.get(resolved, { timeout: 6000 });
       const $ = cheerio.load(html);
 

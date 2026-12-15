@@ -108,6 +108,7 @@ export async function searchAllSources(query) {
             url: item.url,
             cover: item.cover || null,
             sourceName: item.sourceName || source.name,
+            variantLabel: item.variantLabel || null,
             referer: source.baseUrl,
             latestChapterNumber,
             latestTomeNumber,
@@ -155,9 +156,12 @@ export async function searchAllSources(query) {
     }
 
     const group = groupsMap.get(norm);
-    // Évite les doublons exacts d'une même source dans un groupe
+    // Évite les doublons exacts d'une même source + variante (conserve ex. Anime-Sama Couleur ET Noir et blanc)
+    const itemVariantKey = String(item.variantLabel || '').toLowerCase();
     const existingFromSource = group.sources.find(
-      (s) => s.sourceName.toLowerCase() === item.sourceName.toLowerCase()
+      (s) =>
+        s.sourceName.toLowerCase() === item.sourceName.toLowerCase() &&
+        String(s.variantLabel || '').toLowerCase() === itemVariantKey
     );
     if (!existingFromSource) {
       group.sources.push(item);
