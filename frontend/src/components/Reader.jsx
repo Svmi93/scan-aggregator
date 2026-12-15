@@ -71,18 +71,45 @@ function ReaderImage({
   const [retryCount, setRetryCount] = useState(0);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef(null);
+  const autoRetryTimerRef = useRef(null);
 
   const isFocalPage = pageIndex === priorityCenterIndex;
   const isPriorityWindow =
     paged ||
-    Math.abs(pageIndex - priorityCenterIndex) <= 1 ||
-    (priorityCenterIndex === 0 && pageIndex < 2);
+    Math.abs(pageIndex - priorityCenterIndex) <= 3 ||
+    (priorityCenterIndex === 0 && pageIndex < 5);
   const isBlobUrl = typeof url === 'string' && url.startsWith('blob:');
   const targetUrl =
     isBlobUrl || retryCount === 0
       ? url
       : `${url}${url.includes('?') ? '&' : '?'}r=${retryCount}`;
   const proxiedSrc = isBlobUrl ? targetUrl : api.getProxyUrl(targetUrl, referer);
+
+  // Vérifie si l'image est déjà en cache navigateur (évite un état "non chargé" bloqué)
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+      setFailed(false);
+    }
+    return () => {
+      if (autoRetryTimerRef.current) clearTimeout(autoRetryTimerRef.current);
+    };
+  }, [proxiedSrc]);
+
+  const handleImageError = () => {
+    // 2 tentatives automatiques silencieuses (micro-coupure CDN / 429) avant d'afficher l'erreur
+    if (!isBlobUrl && retryCount < 2) {
+      const delay = retryCount === 0 ? 700 : 1800;
+      if (autoRetryTimerRef.current) clearTimeout(autoRetryTimerRef.current);
+      autoRetryTimerRef.current = setTimeout(() => {
+        setRetryCount((c) => c + 1);
+      }, delay);
+      return;
+    }
+    setFailed(true);
+  };
 
   if (paged) {
     const isZoomed = Math.abs(zoomScale - 1) > 0.01;
@@ -107,6 +134,7 @@ function ReaderImage({
           onClick={(e) => {
             e.stopPropagation();
             setFailed(false);
+            setLoaded(false);
             setRetryCount((c) => c + 1);
           }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
@@ -117,18 +145,22 @@ function ReaderImage({
       </div>
     ) : (
       <img
+        ref={imgRef}
         src={proxiedSrc}
         alt={`Planche ${pageIndex + 1}`}
         data-page-index={pageIndex}
         draggable={false}
         fetchPriority="high"
         decoding="sync"
-        onLoad={() => setLoaded(true)}
-        onError={() => setFailed(true)}
+        onLoad={() => {
+          setLoaded(true);
+          setFailed(false);
+        }}
+        onError={handleImageError}
         style={pagedStyle}
-        className={`block select-none object-contain transition-opacity duration-200 ${
+        className={`block select-none object-contain ${
           isZoomed ? '' : 'max-h-[calc(100vh-118px)] w-auto max-w-full'
-        } ${loaded ? 'opacity-100' : 'opacity-0'}`}
+        }`}
       />
     );
   }
@@ -137,7 +169,7 @@ function ReaderImage({
     <div
       ref={(el) => onRegisterRef?.(pageIndex, el)}
       data-page-index={pageIndex}
-      className={`w-full bg-zinc-950 ${isPriorityWindow ? '' : 'reader-page-deferred'}`}
+      className="relative w-full bg-zinc-950"
     >
       {failed ? (
         <div className="flex flex-col items-center justify-center gap-3 border-y border-zinc-800 bg-zinc-900/70 px-4 py-14 text-center">
@@ -150,6 +182,7 @@ function ReaderImage({
             onClick={(e) => {
               e.stopPropagation();
               setFailed(false);
+              setLoaded(false);
               setRetryCount((c) => c + 1);
             }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
@@ -159,19 +192,29 @@ function ReaderImage({
           </button>
         </div>
       ) : (
-        <img
-          src={proxiedSrc}
-          alt={`Planche ${pageIndex + 1}`}
-          fetchPriority={isFocalPage ? 'high' : undefined}
-          loading={isPriorityWindow ? undefined : 'lazy'}
-          decoding={isPriorityWindow ? 'sync' : 'async'}
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-          style={{ filter: imgFilter }}
-          className={`block h-auto w-full select-none transition-opacity duration-200 ${
-            loaded ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
+        <>
+          {!loaded && (
+            <div className="flex h-48 w-full items-center justify-center bg-zinc-950 text-[11px] text-zinc-600">
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin text-zinc-600" />
+              Planche {pageIndex + 1}...
+            </div>
+          )}
+          <img
+            ref={imgRef}
+            src={proxiedSrc}
+            alt={`Planche ${pageIndex + 1}`}
+            fetchPriority={isFocalPage ? 'high' : undefined}
+            loading={isPriorityWindow ? 'eager' : 'lazy'}
+            decoding={isPriorityWindow ? 'sync' : 'async'}
+            onLoad={() => {
+              setLoaded(true);
+              setFailed(false);
+            }}
+            onError={handleImageError}
+            style={{ filter: imgFilter }}
+            className="block h-auto w-full select-none"
+          />
+        </>
       )}
     </div>
   );
@@ -681,17 +724,20 @@ export default function Reader({
     };
   }, [pages, isPagedMode]);
 
-  // 5b. Mise à jour du pourcentage + préchargement des 2 planches suivantes en mode Page / Double page
+  // 5b. Préchargement proactif des 3 planches suivantes (Webtoon ET mode Page) pour zéro écran noir
   useEffect(() => {
-    if (!isPagedMode || pages.length === 0) return;
-    const pct = Math.min(100, Math.round((currentPage / pages.length) * 1000) / 10);
-    setScrollPercent(pct);
-    progressRef.current.page = currentPage;
-    progressRef.current.scrollPercent = pct;
+    if (pages.length === 0) return;
 
-    // Précharge silencieusement les 2 prochaines planches pour un tournage de page instantané
-    const startIdx = currentPage - 1 + pageStep;
-    for (let i = startIdx; i < Math.min(pages.length, startIdx + 2); i++) {
+    if (isPagedMode) {
+      const pct = Math.min(100, Math.round((currentPage / pages.length) * 1000) / 10);
+      setScrollPercent(pct);
+      progressRef.current.page = currentPage;
+      progressRef.current.scrollPercent = pct;
+    }
+
+    const startIdx = isPagedMode ? currentPage - 1 + pageStep : currentPage;
+    const aheadCount = isPagedMode ? 2 : 3;
+    for (let i = startIdx; i < Math.min(pages.length, startIdx + aheadCount); i++) {
       if (typeof pages[i] === 'string' && !pages[i].startsWith('blob:')) {
         const img = new Image();
         img.src = api.getProxyUrl(pages[i], referer);

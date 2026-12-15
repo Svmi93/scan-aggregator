@@ -49,53 +49,70 @@ router.get('/', async (req, res) => {
         Origin: new URL(effectiveReferer).origin,
       };
 
-  try {
-    const upstream = await httpClient.get(parsedImageUrl.href, {
-      responseType: 'stream',
-      timeout: 15_000,
-      signal: controller.signal,
-      headers: requestHeaders,
-      validateStatus: (status) => status >= 200 && status < 400,
-    });
+  const maxAttempts = 2;
+  let lastErr = null;
 
-    upstreamStream = upstream.data;
-    const contentType = upstream.headers['content-type'] || 'application/octet-stream';
-    if (!contentType.startsWith('image/') && contentType !== 'application/octet-stream') {
-      upstreamStream.destroy();
-      return res.status(415).json({ error: `Type de contenu non image : ${contentType}` });
-    }
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const upstream = await httpClient.get(parsedImageUrl.href, {
+        responseType: 'stream',
+        timeout: 20_000,
+        signal: controller.signal,
+        headers: requestHeaders,
+        validateStatus: (status) => status >= 200 && status < 400,
+      });
 
-    res.setHeader('Content-Type', contentType);
-    if (upstream.headers['content-length']) {
-      res.setHeader('Content-Length', upstream.headers['content-length']);
-    }
-    // Cache navigateur 24h : re-scroller ou relire une planche ne consomme plus de réseau
-    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-
-    upstreamStream.on('error', () => {
-      if (!res.headersSent) {
-        res.status(502).json({ error: 'Erreur lors du streaming de l\'image.' });
-      } else {
-        res.end();
+      upstreamStream = upstream.data;
+      const contentType = upstream.headers['content-type'] || 'application/octet-stream';
+      if (!contentType.startsWith('image/') && contentType !== 'application/octet-stream') {
+        upstreamStream.destroy();
+        return res.status(415).json({ error: `Type de contenu non image : ${contentType}` });
       }
-    });
 
-    upstreamStream.pipe(res);
-  } catch (err) {
-    if (controller.signal.aborted) {
+      res.setHeader('Content-Type', contentType);
+      if (upstream.headers['content-length']) {
+        res.setHeader('Content-Length', upstream.headers['content-length']);
+      }
+      // Cache navigateur 24h pour relire instantanément sans surcharger le réseau
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+
+      upstreamStream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(502).json({ error: "Erreur lors du streaming de l'image." });
+        } else {
+          // Détruit la réponse (au lieu de res.end()) pour éviter que le navigateur
+          // ne mette en cache une image coupée à moitié !
+          res.destroy();
+        }
+      });
+
+      upstreamStream.pipe(res);
       return;
-    }
+    } catch (err) {
+      lastErr = err;
+      if (controller.signal.aborted) {
+        return;
+      }
 
-    const status = err.response?.status;
-    if (status === 403 || status === 404) {
-      return res.status(status).json({ error: `Image inaccessible côté source (HTTP ${status}).` });
-    }
+      const status = err.response?.status;
+      const isRetryable =
+        !status || status === 429 || (status >= 500 && status <= 599);
 
-    return res.status(502).json({
-      error: 'Impossible de récupérer l\'image depuis la source.',
-      details: err.code || err.message,
-    });
+      if (attempt < maxAttempts && isRetryable) {
+        await new Promise((r) => setTimeout(r, 450 * attempt));
+        continue;
+      }
+
+      if (status === 403 || status === 404) {
+        return res.status(status).json({ error: `Image inaccessible côté source (HTTP ${status}).` });
+      }
+
+      return res.status(502).json({
+        error: "Impossible de récupérer l'image depuis la source.",
+        details: lastErr?.code || lastErr?.message,
+      });
+    }
   }
 });
 
