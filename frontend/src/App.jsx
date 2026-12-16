@@ -768,6 +768,7 @@ export default function App() {
             loading={loadingLibrary}
             refreshing={refreshing}
             refreshSummary={refreshSummary}
+            onDismissRefreshSummary={() => setRefreshSummary(null)}
             autoRefreshEnabled={autoRefreshEnabled}
             onToggleAutoRefresh={handleToggleAutoRefresh}
             onRefresh={handleRefreshLibrary}

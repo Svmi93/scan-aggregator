@@ -121,10 +121,11 @@ router.post('/refresh', async (_req, res, next) => {
           null;
 
         const hasNewChapter = maxChapter > (item.latest_available_chapter || 0);
-        const hasNewDate = Boolean(latestDate && latestDate !== item.latest_chapter_date);
+        const effectiveDate = latestDate || (hasNewChapter ? new Date().toISOString() : null);
+        const hasNewDate = Boolean(effectiveDate && effectiveDate !== item.latest_chapter_date);
 
         if (hasNewChapter || hasNewDate) {
-          const refreshedItem = await updateLatestChapter(item.id, maxChapter, latestDate);
+          const refreshedItem = await updateLatestChapter(item.id, maxChapter, effectiveDate);
           if (hasNewChapter) {
             updated.push({
               id: item.id,

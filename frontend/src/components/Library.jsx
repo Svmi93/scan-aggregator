@@ -128,6 +128,7 @@ export default function Library({
   loading,
   refreshing,
   refreshSummary,
+  onDismissRefreshSummary,
   autoRefreshEnabled,
   onToggleAutoRefresh,
   onRefresh,
@@ -142,7 +143,9 @@ export default function Library({
   onGoToDiscover,
   onOpenStats,
 }) {
-  const [filter, setFilter] = useState('ALL'); // ALL | FAVORITES | READING | PLAN_TO_READ | COMPLETED
+  const [filter, setFilter] = useState('ALL'); // ALL | FAVORITES | RECENT_RELEASES | READING | PLAN_TO_READ | COMPLETED
+  const [releaseWindowDays, setReleaseWindowDays] = useState(7); // 1 | 7 | 30 | 0 (toutes)
+  const [releaseUnreadOnly, setReleaseUnreadOnly] = useState(false);
   const [pubFilter, setPubFilter] = useState('ALL');
   const [selectedTag, setSelectedTag] = useState('');
   const [randomPick, setRandomPick] = useState(null);
@@ -180,6 +183,8 @@ export default function Library({
     let completedCount = 0;
     let favoritesCount = 0;
     let planCount = 0;
+    let recentReleases7d = 0;
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
 
     for (const item of items) {
       const lastRead = Number(item.last_read_chapter) || 0;
@@ -194,11 +199,18 @@ export default function Library({
         planCount++;
       }
       if (item.is_favorite) favoritesCount++;
+      if (item.latest_chapter_date) {
+        const ts = Date.parse(item.latest_chapter_date);
+        if (Number.isFinite(ts) && Date.now() - ts <= sevenDaysMs) {
+          recentReleases7d++;
+        }
+      }
     }
 
     return {
       ALL: items.length,
       FAVORITES: favoritesCount,
+      RECENT_RELEASES: recentReleases7d,
       READING: readingCount,
       PLAN_TO_READ: planCount,
       COMPLETED: completedCount,
@@ -255,7 +267,22 @@ export default function Library({
 
     const filtered = items.filter((item) => {
       if (filter === 'FAVORITES' && !item.is_favorite) return false;
-      if (filter !== 'ALL' && filter !== 'FAVORITES' && item.status !== filter) return false;
+      if (filter === 'RECENT_RELEASES') {
+        if (!item.latest_chapter_date) return false;
+        const ts = Date.parse(item.latest_chapter_date);
+        if (!Number.isFinite(ts)) return false;
+        if (releaseWindowDays > 0 && Date.now() - ts > releaseWindowDays * 24 * 60 * 60 * 1000) {
+          return false;
+        }
+        if (
+          releaseUnreadOnly &&
+          (Number(item.latest_available_chapter) || 0) <= (Number(item.last_read_chapter) || 0)
+        ) {
+          return false;
+        }
+      } else if (filter !== 'ALL' && filter !== 'FAVORITES' && item.status !== filter) {
+        return false;
+      }
       if (pubFilter !== 'ALL' && item.publication_status !== pubFilter) return false;
       if (selectedTag) {
         const hasTag =
@@ -311,7 +338,7 @@ export default function Library({
     });
 
     return sorted;
-  }, [items, filter, pubFilter, selectedTag, searchQuery, sortBy]);
+  }, [items, filter, releaseWindowDays, releaseUnreadOnly, pubFilter, selectedTag, searchQuery, sortBy]);
 
   // Groupement chronologique pour la vue "Fil des sorties"
   const releaseFeedGroups = useMemo(() => {
@@ -815,18 +842,105 @@ export default function Library({
         </div>
       )}
 
-      {/* Notices */}
+      {/* Notices de vérification des sorties (avec détail exact des œuvres & chapitres) */}
       {refreshSummary && (
-        <div className="flex items-center justify-between rounded-xl border border-indigo-500/30 bg-indigo-950/30 px-4 py-2.5 text-sm text-indigo-200">
-          <span>
-            {refreshSummary.updatedCount > 0
-              ? `${refreshSummary.updatedCount} série(s) mise(s) à jour avec de nouveaux chapitres !`
-              : `Vérification terminée (${refreshSummary.checked} série(s) en cours) : tout est à jour.`}
-          </span>
-          {refreshSummary.errors?.length > 0 && (
-            <span className="text-xs text-amber-300">
-              {refreshSummary.errors.length} avertissement(s)
-            </span>
+        <div className="space-y-2.5 rounded-2xl border border-indigo-500/35 bg-indigo-950/30 px-4 py-3 text-sm text-indigo-100">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Sparkles className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span className="font-semibold">
+                {refreshSummary.updatedCount > 0
+                  ? `${refreshSummary.updatedCount} série${refreshSummary.updatedCount > 1 ? 's' : ''} mise${refreshSummary.updatedCount > 1 ? 's' : ''} à jour !`
+                  : `Vérification terminée (${refreshSummary.checked} série${refreshSummary.checked > 1 ? 's' : ''} en cours) : tout est à jour.`}
+              </span>
+              {refreshSummary.errors?.length > 0 && (
+                <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-300">
+                  {refreshSummary.errors.length} avertissement{refreshSummary.errors.length > 1 ? 's' : ''}
+                </span>
+              )}
+            </div>
+
+            {onDismissRefreshSummary && (
+              <button
+                type="button"
+                onClick={onDismissRefreshSummary}
+                aria-label="Fermer la notification"
+                className="rounded-lg p-1 text-indigo-300/80 transition hover:bg-indigo-500/20 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {Array.isArray(refreshSummary.updated) && refreshSummary.updated.length > 0 && (
+            <div className="space-y-1.5">
+              {refreshSummary.updated.map((upd) => {
+                const fullItem = items.find((i) => i.id === upd.id);
+                const prevCh = Number(upd.previousLatest) || 0;
+                const nextCh = Number(upd.newLatest) || 0;
+                const diff = Math.max(0, Math.floor(nextCh - prevCh));
+                const isExternal =
+                  fullItem && String(fullItem.preferred_source).toLowerCase() === 'japscan';
+
+                return (
+                  <div
+                    key={upd.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-zinc-950/60 px-3 py-2 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => fullItem && onOpenDetail(fullItem)}
+                        className="truncate font-bold text-zinc-100 hover:text-indigo-300"
+                      >
+                        {upd.title}
+                      </button>
+                      <span className="text-zinc-400">
+                        {prevCh > 0 ? `Ch. ${prevCh} → ` : ''}
+                        <strong className="text-emerald-400">Ch. {nextCh}</strong>
+                      </span>
+                      {diff > 0 && (
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 text-[11px] font-bold text-emerald-300">
+                          +{diff} nouveau{diff > 1 ? 'x' : ''}
+                        </span>
+                      )}
+                    </div>
+
+                    {fullItem && (
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetail(fullItem)}
+                          className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:border-indigo-500"
+                        >
+                          Fiche
+                        </button>
+                        {!isExternal && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenReader(fullItem, getResumeMeta(fullItem).resumeMode)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            Lire
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {Array.isArray(refreshSummary.errors) && refreshSummary.errors.length > 0 && (
+            <div className="space-y-1 border-t border-indigo-500/20 pt-2 text-[11px] text-amber-300/90">
+              {refreshSummary.errors.map((err, idx) => (
+                <p key={`${err.id || idx}-${err.title}`}>
+                  • <strong>{err.title}</strong> : {err.reason}
+                </p>
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -850,6 +964,7 @@ export default function Library({
           {[
             { key: 'ALL', label: 'Toutes' },
             { key: 'FAVORITES', label: 'Favoris', star: true },
+            { key: 'RECENT_RELEASES', label: 'Derniers chapitres', calendar: true },
             { key: 'READING', label: 'En cours' },
             { key: 'PLAN_TO_READ', label: 'À lire' },
             { key: 'COMPLETED', label: 'Terminées' },
@@ -871,10 +986,21 @@ export default function Library({
                   }`}
                 />
               )}
+              {tab.calendar && (
+                <CalendarDays
+                  className={`h-3.5 w-3.5 ${
+                    filter === tab.key ? 'text-white' : 'text-emerald-400'
+                  }`}
+                />
+              )}
               {tab.label}
               <span
                 className={`rounded-full px-1.5 py-0.5 text-[11px] ${
-                  filter === tab.key ? 'bg-indigo-500/60 text-white' : 'bg-zinc-800 text-zinc-400'
+                  filter === tab.key
+                    ? 'bg-indigo-500/60 text-white'
+                    : tab.calendar && stats[tab.key] > 0
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-zinc-800 text-zinc-400'
                 }`}
               >
                 {stats[tab.key]}
@@ -987,6 +1113,47 @@ export default function Library({
         )}
       </div>
 
+      {/* Sélecteur de période quand l'onglet "Derniers chapitres" est actif */}
+      {filter === 'RECENT_RELEASES' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-300">
+              <Clock className="h-3.5 w-3.5" />
+              Sortis depuis :
+            </span>
+            {[
+              { days: 1, label: '24 h' },
+              { days: 7, label: '7 jours' },
+              { days: 30, label: '30 jours' },
+              { days: 0, label: 'Toutes dates' },
+            ].map((opt) => (
+              <button
+                key={opt.days}
+                type="button"
+                onClick={() => setReleaseWindowDays(opt.days)}
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-medium transition ${
+                  releaseWindowDays === opt.days
+                    ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200'
+                    : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300">
+            <input
+              type="checkbox"
+              checked={releaseUnreadOnly}
+              onChange={(e) => setReleaseUnreadOnly(e.target.checked)}
+              className="h-3.5 w-3.5 accent-emerald-500"
+            />
+            <span>Non lus uniquement</span>
+          </label>
+        </div>
+      )}
+
       {/* Filtre par collections / tags perso */}
       {allTags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1083,7 +1250,7 @@ export default function Library({
             </button>
           )}
         </div>
-      ) : viewMode === 'feed' ? (
+      ) : viewMode === 'feed' || filter === 'RECENT_RELEASES' ? (
         /* VUE FIL DES SORTIES CHRONOLOGIQUE */
         <div className="space-y-5">
           {releaseFeedGroups.groups.length === 0 ? (
