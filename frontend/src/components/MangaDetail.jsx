@@ -182,6 +182,11 @@ export default function MangaDetail({
   const [downloadingUrl, setDownloadingUrl] = useState(null);
   const [downloadProgress, setDownloadProgress] = useState(null); // { label, done, total }
   const [offlineError, setOfflineError] = useState(null);
+  const [showDownloadPanel, setShowDownloadPanel] = useState(false);
+  const [customBatchCount, setCustomBatchCount] = useState('15');
+  const [rangeFrom, setRangeFrom] = useState('');
+  const [rangeTo, setRangeTo] = useState('');
+  const cancelDownloadRef = useRef(false);
   const [ambientColor, setAmbientColor] = useState(null);
   const relationsScrollRef = useRef(null);
   const [metadata, setMetadata] = useState(() =>
@@ -641,19 +646,16 @@ export default function MangaDetail({
     await refreshOfflineList();
   }
 
-  async function handleDownloadNextBatch(count = 5) {
-    if (downloadingUrl || chapters.length === 0) return;
+  async function downloadChapterList(candidates) {
+    if (downloadingUrl || candidates.length === 0) return;
     setOfflineError(null);
-    const candidates = chapters
-      .filter((ch) => ch.number > (Number(manga.last_read_chapter) || 0) && !offlineInfo.urls.has(ch.url))
-      .slice(0, count);
-
-    if (candidates.length === 0) {
-      setOfflineError('Les 5 prochains chapitres sont déjà téléchargés (ou aucun chapitre non lu).');
-      return;
-    }
+    cancelDownloadRef.current = false;
 
     for (let i = 0; i < candidates.length; i++) {
+      if (cancelDownloadRef.current) {
+        setOfflineError(`Téléchargement arrêté (${i}/${candidates.length} téléchargé${i > 1 ? 's' : ''}).`);
+        break;
+      }
       const ch = candidates[i];
       setDownloadingUrl(ch.url);
       setDownloadProgress({
@@ -682,8 +684,47 @@ export default function MangaDetail({
       }
     }
 
+    cancelDownloadRef.current = false;
     setDownloadingUrl(null);
     setDownloadProgress(null);
+  }
+
+  async function handleDownloadNextBatch(count) {
+    if (downloadingUrl || chapters.length === 0) return;
+    setOfflineError(null);
+    const unread = chapters.filter(
+      (ch) => ch.number > (Number(manga.last_read_chapter) || 0) && !offlineInfo.urls.has(ch.url)
+    );
+    const candidates = count === 'all' ? unread : unread.slice(0, Math.max(1, Number(count) || 5));
+
+    if (candidates.length === 0) {
+      setOfflineError('Tous les chapitres non lus demandés sont déjà téléchargés.');
+      return;
+    }
+
+    await downloadChapterList(candidates);
+  }
+
+  async function handleDownloadCustomRange(e) {
+    e.preventDefault();
+    if (downloadingUrl || chapters.length === 0) return;
+    setOfflineError(null);
+    const fromNum = Number.parseFloat(String(rangeFrom).replace(',', '.'));
+    const toNum = Number.parseFloat(String(rangeTo).replace(',', '.'));
+    if (!Number.isFinite(fromNum) || !Number.isFinite(toNum)) {
+      setOfflineError('Indique un numéro de début et de fin valides.');
+      return;
+    }
+    const minN = Math.min(fromNum, toNum);
+    const maxN = Math.max(fromNum, toNum);
+    const candidates = chapters.filter(
+      (ch) => ch.number >= minN && ch.number <= maxN && !offlineInfo.urls.has(ch.url)
+    );
+    if (candidates.length === 0) {
+      setOfflineError(`Aucun nouveau chapitre à télécharger entre ${minN} et ${maxN}.`);
+      return;
+    }
+    await downloadChapterList(candidates);
   }
 
   async function handleClearAllOfflineForManga() {
@@ -1453,22 +1494,39 @@ export default function MangaDetail({
 
           <div className="flex flex-wrap items-center gap-2">
             {!isExternalSource && chapters.length > 0 && (
-              <button
-                type="button"
-                disabled={Boolean(downloadingUrl)}
-                onClick={() => handleDownloadNextBatch(5)}
-                title="Télécharger les 5 prochains chapitres non lus pour lire sans connexion"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-emerald-500/60 hover:text-emerald-200 disabled:opacity-50"
-              >
-                {downloadingUrl ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                ) : (
-                  <Download className="h-3.5 w-3.5 text-emerald-400" />
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowDownloadPanel((v) => !v)}
+                  title="Télécharger des chapitres en lot ou par plage pour lire hors-ligne"
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                    showDownloadPanel || downloadingUrl
+                      ? 'border-emerald-500/60 bg-emerald-950/40 text-emerald-200'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-emerald-500/60 hover:text-emerald-200'
+                  }`}
+                >
+                  {downloadingUrl ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5 text-emerald-400" />
+                  )}
+                  {downloadProgress
+                    ? `${downloadProgress.label} (${downloadProgress.done}/${downloadProgress.total})`
+                    : 'Télécharger…'}
+                </button>
+
+                {downloadingUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelDownloadRef.current = true;
+                    }}
+                    className="rounded-lg border border-red-500/40 bg-red-950/40 px-2.5 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-900/50"
+                  >
+                    Arrêter
+                  </button>
                 )}
-                {downloadProgress
-                  ? `${downloadProgress.label} (${downloadProgress.done}/${downloadProgress.total})`
-                  : 'Télécharger 5 prochains'}
-              </button>
+              </div>
             )}
 
             <div className="relative flex-1 sm:w-48">
@@ -1496,6 +1554,108 @@ export default function MangaDetail({
             </button>
           </div>
         </div>
+
+        {/* Panneau de téléchargement hors-ligne flexible (lots, nombre libre, plage De → À) */}
+        {showDownloadPanel && !isExternalSource && chapters.length > 0 && (
+          <div className="space-y-3 rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-emerald-200">
+                <Download className="h-4 w-4 text-emerald-400" />
+                Téléchargement hors-ligne
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDownloadPanel(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Raccourcis rapides : 5 / 10 / 25 / 50 / Tous non lus */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] text-zinc-400">Prochains non lus :</span>
+              {[5, 10, 25, 50].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  disabled={Boolean(downloadingUrl)}
+                  onClick={() => handleDownloadNextBatch(n)}
+                  className="rounded-lg border border-emerald-500/35 bg-zinc-900 px-2.5 py-1 font-semibold text-emerald-200 transition hover:bg-emerald-600 hover:text-white disabled:opacity-40"
+                >
+                  +{n}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={Boolean(downloadingUrl)}
+                onClick={() => handleDownloadNextBatch('all')}
+                className="rounded-lg border border-emerald-500/50 bg-emerald-600/20 px-2.5 py-1 font-semibold text-emerald-200 transition hover:bg-emerald-600 hover:text-white disabled:opacity-40"
+              >
+                Tous les non lus
+              </button>
+            </div>
+
+            {/* Nombre exact OU Plage personnalisée De → À */}
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const n = Number.parseInt(customBatchCount, 10);
+                  if (n > 0) handleDownloadNextBatch(n);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <span className="text-[11px] text-zinc-400">Nombre précis :</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="500"
+                  value={customBatchCount}
+                  onChange={(e) => setCustomBatchCount(e.target.value)}
+                  className="w-16 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={Boolean(downloadingUrl)}
+                  className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                >
+                  Télécharger
+                </button>
+              </form>
+
+              <form onSubmit={handleDownloadCustomRange} className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-zinc-400">Plage :</span>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  placeholder="Du ch."
+                  value={rangeFrom}
+                  onChange={(e) => setRangeFrom(e.target.value)}
+                  className="w-20 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                />
+                <span className="text-zinc-500">→</span>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  placeholder="Au ch."
+                  value={rangeTo}
+                  onChange={(e) => setRangeTo(e.target.value)}
+                  className="w-20 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={Boolean(downloadingUrl)}
+                  className="rounded-lg border border-emerald-500/50 bg-zinc-900 px-2.5 py-1 font-semibold text-emerald-200 hover:bg-emerald-600 hover:text-white disabled:opacity-40"
+                >
+                  Télécharger la plage
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
 
         {offlineFallbackActive && (
           <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-200">
