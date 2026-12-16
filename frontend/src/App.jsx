@@ -10,6 +10,7 @@ import {
   Palette,
   Search,
   Smartphone,
+  WifiOff,
 } from 'lucide-react';
 import { api } from './api/client.js';
 import Library from './components/Library.jsx';
@@ -22,8 +23,15 @@ import MobileModal from './components/MobileModal.jsx';
 import ThemeModal from './components/ThemeModal.jsx';
 import HistoryModal from './components/HistoryModal.jsx';
 import StatsModal from './components/StatsModal.jsx';
+import OfflineModal from './components/OfflineModal.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import LoginScreen from './components/LoginScreen.jsx';
+import {
+  listAllOfflineGroups,
+  saveLibrarySnapshot,
+  loadLibrarySnapshot,
+  flushOfflineProgressQueue,
+} from './utils/offlineCache.js';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -45,7 +53,10 @@ export default function App() {
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showStatsModal, setShowStatsModal] = useState(false);
+  const [showOfflineModal, setShowOfflineModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [offlineMode, setOfflineMode] = useState(false);
+  const [offlineCount, setOfflineCount] = useState(0);
   const [accentTheme, setAccentTheme] = useState(() => {
     try {
       return localStorage.getItem('scan-theme-accent') || 'indigo';
@@ -127,22 +138,85 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [view]);
 
+  const refreshOfflineCount = useCallback(() => {
+    listAllOfflineGroups()
+      .then((res) => setOfflineCount(res.totalChapters || 0))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshOfflineCount();
+  }, [refreshOfflineCount]);
+
   const loadLibrary = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoadingLibrary(true);
     try {
+      // Tente d'abord de synchroniser toute progression enregistrée hors-ligne
+      await flushOfflineProgressQueue().catch(() => 0);
+
       const data = await api.getLibrary();
-      setLibraryItems(data.items || []);
+      const freshItems = data.items || [];
+      setLibraryItems(freshItems);
+      saveLibrarySnapshot(freshItems);
+      setOfflineMode(false);
       setBannerError(null);
     } catch (err) {
       if (err.authRequired || err.status === 401) {
         setAuthState({ checked: true, authEnabled: true, authenticated: false });
         return;
       }
-      setBannerError(err.message || 'Impossible de charger la bibliothèque.');
+
+      // Bascule transparente en mode hors-ligne : charge la sauvegarde locale + les chapitres IndexedDB
+      const snapshot = loadLibrarySnapshot();
+      const offlineData = await listAllOfflineGroups().catch(() => ({
+        groups: [],
+        totalChapters: 0,
+      }));
+      setOfflineCount(offlineData.totalChapters || 0);
+
+      const merged = [...snapshot];
+      const byUrl = new Set(merged.map((m) => m.manga_url));
+      for (const g of offlineData.groups || []) {
+        if (!byUrl.has(g.mangaUrl)) {
+          merged.unshift({
+            id: null,
+            title: g.mangaTitle,
+            cover_url: null,
+            preferred_source: g.source,
+            manga_url: g.mangaUrl,
+            last_read_chapter: 0,
+            last_read_chapter_url: g.chapters[0]?.url || null,
+            last_read_page: 1,
+            last_scroll_percent: 0,
+            latest_available_chapter: g.chapters[g.chapters.length - 1]?.number || 0,
+            status: 'READING',
+            is_favorite: 0,
+            tags: [],
+          });
+        }
+      }
+
+      if (merged.length > 0 || offlineData.totalChapters > 0) {
+        setLibraryItems(merged);
+        setOfflineMode(true);
+        setBannerError(null);
+      } else {
+        setOfflineMode(true);
+        setBannerError(err.message || 'Impossible de charger la bibliothèque.');
+      }
     } finally {
       if (!silent) setLoadingLibrary(false);
     }
   }, []);
+
+  // Dès que la connexion revient, resynchronise automatiquement la progression hors-ligne + Turso
+  useEffect(() => {
+    const onBackOnline = () => {
+      loadLibrary({ silent: true });
+    };
+    window.addEventListener('online', onBackOnline);
+    return () => window.removeEventListener('online', onBackOnline);
+  }, [loadLibrary]);
 
   useEffect(() => {
     api
@@ -236,37 +310,55 @@ export default function App() {
   }, [libraryItems]);
 
   const upsertLocalLibraryItem = useCallback((saved) => {
-    if (!saved?.id) return;
+    if (!saved) return;
     setLibraryItems((prev) => {
-      const exists = prev.some((i) => i.id === saved.id);
-      if (!exists) return [saved, ...prev];
-      return prev.map((i) => (i.id === saved.id ? saved : i));
+      const exists = prev.some(
+        (i) => (saved.id && i.id === saved.id) || (saved.manga_url && i.manga_url === saved.manga_url)
+      );
+      const next = !exists
+        ? [saved, ...prev]
+        : prev.map((i) =>
+            (saved.id && i.id === saved.id) || (saved.manga_url && i.manga_url === saved.manga_url)
+              ? { ...i, ...saved }
+              : i
+          );
+      saveLibrarySnapshot(next);
+      return next;
     });
     setDetailManga((prev) =>
-      prev && (prev.id === saved.id || prev.manga_url === saved.manga_url) ? saved : prev
+      prev && ((saved.id && prev.id === saved.id) || prev.manga_url === saved.manga_url)
+        ? { ...prev, ...saved }
+        : prev
     );
     setReaderState((prev) =>
-      prev && prev.manga.id === saved.id ? { ...prev, manga: saved } : prev
+      prev && ((saved.id && prev.manga.id === saved.id) || prev.manga.manga_url === saved.manga_url)
+        ? { ...prev, manga: { ...prev.manga, ...saved } }
+        : prev
     );
   }, []);
 
   const ensureInLibrary = useCallback(
     async (mangaLike, defaultStatus = 'READING') => {
       if (mangaLike?.id) return mangaLike;
-      const saved = await api.addToLibrary({
-        title: mangaLike.title,
-        cover_url: mangaLike.cover_url || mangaLike.cover || null,
-        preferred_source: mangaLike.preferred_source || mangaLike.sourceName,
-        manga_url: mangaLike.manga_url || mangaLike.url,
-        latest_available_chapter:
-          mangaLike.latest_available_chapter ||
-          mangaLike.latestChapterNumber ||
-          mangaLike.latestTomeNumber ||
-          0,
-        status: defaultStatus,
-      });
-      upsertLocalLibraryItem(saved);
-      return saved;
+      try {
+        const saved = await api.addToLibrary({
+          title: mangaLike.title,
+          cover_url: mangaLike.cover_url || mangaLike.cover || null,
+          preferred_source: mangaLike.preferred_source || mangaLike.sourceName,
+          manga_url: mangaLike.manga_url || mangaLike.url,
+          latest_available_chapter:
+            mangaLike.latest_available_chapter ||
+            mangaLike.latestChapterNumber ||
+            mangaLike.latestTomeNumber ||
+            0,
+          status: defaultStatus,
+        });
+        upsertLocalLibraryItem(saved);
+        return saved;
+      } catch {
+        // En mode hors-ligne, autorise quand même la lecture directe depuis IndexedDB
+        return mangaLike;
+      }
     },
     [upsertLocalLibraryItem]
   );
@@ -467,8 +559,36 @@ export default function App() {
   const handleBackFromReader = useCallback(() => {
     setView(readerOrigin);
     setReaderState(null);
+    refreshOfflineCount();
     loadLibrary({ silent: true });
-  }, [readerOrigin, loadLibrary]);
+  }, [readerOrigin, loadLibrary, refreshOfflineCount]);
+
+  const handleOpenOfflineChapter = useCallback(
+    (group, chapter) => {
+      const existing = libraryItems.find((i) => i.manga_url === group.mangaUrl);
+      const mangaObj = existing || {
+        id: null,
+        title: group.mangaTitle,
+        cover_url: null,
+        preferred_source: group.source,
+        manga_url: group.mangaUrl,
+        last_read_chapter: chapter.number,
+        last_read_chapter_url: chapter.url,
+        last_read_page: 1,
+        last_scroll_percent: 0,
+        latest_available_chapter: group.chapters[group.chapters.length - 1]?.number || chapter.number,
+        status: 'READING',
+      };
+      setReaderOrigin('library');
+      setReaderState({
+        manga: mangaObj,
+        mode: 'chapter',
+        initialChapterUrl: chapter.url,
+      });
+      setView('reader');
+    },
+    [libraryItems]
+  );
 
   const handleStatusChange = useCallback(
     async (id, status) => {
@@ -604,8 +724,8 @@ export default function App() {
               <BookMarked className="h-4 w-4" />
             </span>
             <span className="truncate text-sm font-bold tracking-tight text-zinc-100 sm:text-base">
-              <span className="sm:hidden">Scans</span>
-              <span className="hidden sm:inline">Scan Aggregator</span>
+              <span className="md:hidden">Scans</span>
+              <span className="hidden md:inline">Scan Aggregator</span>
             </span>
           </button>
 
@@ -672,6 +792,26 @@ export default function App() {
               <kbd className="rounded bg-zinc-800 px-1 py-0.2 font-sans text-[10px] text-zinc-300">
                 Ctrl K
               </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowOfflineModal(true)}
+              title="Chapitres téléchargés (Hors-ligne)"
+              aria-label="Chapitres hors-ligne"
+              className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border p-1.5 text-xs font-medium transition sm:p-2 xl:px-2.5 xl:py-1.5 ${
+                offlineMode || offlineCount > 0
+                  ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-300 hover:border-emerald-400'
+                  : 'border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-zinc-700 hover:text-zinc-100'
+              }`}
+            >
+              <WifiOff className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="hidden xl:inline">Hors-ligne</span>
+              {offlineCount > 0 && (
+                <span className="rounded-full bg-emerald-500 px-1.5 text-[10px] font-bold leading-tight text-zinc-950">
+                  {offlineCount}
+                </span>
+              )}
             </button>
 
             <button
@@ -745,6 +885,24 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-24 pt-5 sm:py-6">
+        {offlineMode && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 bg-emerald-950/30 px-4 py-3 text-xs text-emerald-200">
+            <div className="flex items-center gap-2">
+              <WifiOff className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>
+                <strong>Mode hors-ligne actif</strong> — Tu peux lire tes chapitres téléchargés sans internet ; ta progression se resynchronisera au retour du réseau.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowOfflineModal(true)}
+              className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500"
+            >
+              Mes téléchargements ({offlineCount})
+            </button>
+          </div>
+        )}
+
         {bannerError && (
           <div
             role="alert"
@@ -820,6 +978,7 @@ export default function App() {
             onUpdateMeta={handleUpdateMeta}
             onSwitchSource={handleSwitchSource}
             onCompareTitle={handleCompareFromDiscover}
+            onOfflineChanged={refreshOfflineCount}
             onMangaUpdated={upsertLocalLibraryItem}
           />
         )}
@@ -907,6 +1066,13 @@ export default function App() {
         items={libraryItems}
         onClose={() => setShowStatsModal(false)}
         onOpenManga={handleOpenDetailFromLibrary}
+      />
+
+      <OfflineModal
+        open={showOfflineModal}
+        onClose={() => setShowOfflineModal(false)}
+        onOpenOfflineChapter={handleOpenOfflineChapter}
+        onChanged={setOfflineCount}
       />
 
       <CommandPalette

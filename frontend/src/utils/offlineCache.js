@@ -123,24 +123,162 @@ export async function getOfflineChapter(chapterUrl) {
 }
 
 /**
- * Liste les chapitres hors-ligne d'une œuvre donnée (sans charger les blobs en mémoire inutilement).
+ * Liste les métadonnées des chapitres hors-ligne d'une œuvre (sans garder les Blobs en RAM).
  */
 export async function listOfflineChaptersForManga(mangaUrl) {
-  if (!mangaUrl) return { urls: new Set(), count: 0, totalBytes: 0 };
+  if (!mangaUrl) return { urls: new Set(), chapters: [], count: 0, totalBytes: 0 };
   try {
     const db = await openOfflineDb();
     const tx = db.transaction(STORE_NAME, 'readonly');
     const idx = tx.objectStore(STORE_NAME).index('mangaUrl');
     const rows = await txRequest(idx.getAll(mangaUrl));
     const urls = new Set();
+    const chapters = [];
     let totalBytes = 0;
     for (const row of rows || []) {
       urls.add(row.chapterUrl);
       totalBytes += Number(row.sizeBytes) || 0;
+      chapters.push({
+        number: Number(row.chapterNumber) || 0,
+        title: row.chapterTitle || `Chapitre ${row.chapterNumber}`,
+        url: row.chapterUrl,
+        date: row.downloadedAt ? new Date(row.downloadedAt).toISOString() : null,
+        pageCount: Number(row.pageCount) || 0,
+        sizeBytes: Number(row.sizeBytes) || 0,
+        downloadedAt: row.downloadedAt || 0,
+        isOffline: true,
+      });
     }
-    return { urls, count: urls.size, totalBytes };
+    chapters.sort((a, b) => a.number - b.number);
+    return { urls, chapters, count: urls.size, totalBytes };
   } catch {
-    return { urls: new Set(), count: 0, totalBytes: 0 };
+    return { urls: new Set(), chapters: [], count: 0, totalBytes: 0 };
+  }
+}
+
+/**
+ * Liste TOUS les chapitres hors-ligne stockés sur cet appareil, regroupés par œuvre.
+ * Fonctionne à 100 % sans réseau, sans Turso et même sans backend actif.
+ */
+export async function listAllOfflineGroups() {
+  try {
+    const db = await openOfflineDb();
+    const tx = db.transaction(STORE_NAME, 'readonly');
+    const rows = await txRequest(tx.objectStore(STORE_NAME).getAll());
+    const byManga = new Map();
+    let totalChapters = 0;
+    let totalBytes = 0;
+
+    for (const row of rows || []) {
+      if (!row?.chapterUrl || !row?.mangaUrl) continue;
+      totalChapters++;
+      const size = Number(row.sizeBytes) || 0;
+      totalBytes += size;
+
+      if (!byManga.has(row.mangaUrl)) {
+        byManga.set(row.mangaUrl, {
+          mangaUrl: row.mangaUrl,
+          mangaTitle: row.mangaTitle || 'Œuvre téléchargée',
+          source: row.source || 'Source',
+          totalBytes: 0,
+          chapters: [],
+        });
+      }
+
+      const group = byManga.get(row.mangaUrl);
+      group.totalBytes += size;
+      group.chapters.push({
+        number: Number(row.chapterNumber) || 0,
+        title: row.chapterTitle || `Chapitre ${row.chapterNumber}`,
+        url: row.chapterUrl,
+        pageCount: Number(row.pageCount) || 0,
+        sizeBytes: size,
+        downloadedAt: row.downloadedAt || 0,
+        isOffline: true,
+      });
+    }
+
+    const groups = Array.from(byManga.values())
+      .map((g) => ({
+        ...g,
+        chapters: g.chapters.sort((a, b) => a.number - b.number),
+      }))
+      .sort((a, b) => {
+        const latestA = Math.max(...a.chapters.map((c) => c.downloadedAt || 0));
+        const latestB = Math.max(...b.chapters.map((c) => c.downloadedAt || 0));
+        return latestB - latestA;
+      });
+
+    return { groups, totalChapters, totalBytes };
+  } catch {
+    return { groups: [], totalChapters: 0, totalBytes: 0 };
+  }
+}
+
+const OFFLINE_SNAPSHOT_KEY = 'scan-library-offline-snapshot';
+const PENDING_PROGRESS_KEY = 'scan-offline-pending-progress';
+
+export function saveLibrarySnapshot(items) {
+  if (!Array.isArray(items)) return;
+  try {
+    localStorage.setItem(OFFLINE_SNAPSHOT_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadLibrarySnapshot() {
+  try {
+    const raw = localStorage.getItem(OFFLINE_SNAPSHOT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function queueOfflineProgress(libraryId, payload) {
+  if (!libraryId || !payload) return;
+  try {
+    const raw = localStorage.getItem(PENDING_PROGRESS_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    map[String(libraryId)] = { ...payload, savedAt: Date.now() };
+    localStorage.setItem(PENDING_PROGRESS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore
+  }
+}
+
+export async function flushOfflineProgressQueue() {
+  try {
+    const raw = localStorage.getItem(PENDING_PROGRESS_KEY);
+    if (!raw) return 0;
+    const map = JSON.parse(raw);
+    const entries = Object.entries(map || {});
+    if (entries.length === 0) return 0;
+
+    let synced = 0;
+    const remaining = {};
+    for (const [idStr, payload] of entries) {
+      const id = Number.parseInt(idStr, 10);
+      if (!id) continue;
+      try {
+        await api.updateProgress(id, payload);
+        synced++;
+      } catch {
+        remaining[idStr] = payload;
+      }
+    }
+
+    if (Object.keys(remaining).length === 0) {
+      localStorage.removeItem(PENDING_PROGRESS_KEY);
+    } else {
+      localStorage.setItem(PENDING_PROGRESS_KEY, JSON.stringify(remaining));
+    }
+    return synced;
+  } catch {
+    return 0;
   }
 }
 

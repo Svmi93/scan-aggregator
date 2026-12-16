@@ -26,7 +26,12 @@ import {
   Download,
 } from 'lucide-react';
 import { api } from '../api/client.js';
-import { getOfflineChapter, deleteOfflineChapter } from '../utils/offlineCache.js';
+import {
+  getOfflineChapter,
+  deleteOfflineChapter,
+  listOfflineChaptersForManga,
+  queueOfflineProgress,
+} from '../utils/offlineCache.js';
 
 const WIDTH_PRESETS = [
   { key: 'sm', label: 'S', maxWidth: '620px' },
@@ -395,10 +400,14 @@ export default function Reader({
         setSaveState('saved');
         onProgressUpdated?.(updated);
       } catch {
-        setSaveState('idle');
+        // Hors-ligne : met la progression en file d'attente locale + met à jour la bibliothèque locale
+        queueOfflineProgress(manga.id, payload);
+        lastSavedKeyRef.current = saveKey;
+        setSaveState('saved');
+        onProgressUpdated?.({ ...manga, ...payload });
       }
     },
-    [manga?.id, onProgressUpdated]
+    [manga, onProgressUpdated]
   );
 
   // 1. Chargement de la liste des chapitres
@@ -458,20 +467,37 @@ export default function Reader({
         setActiveIndex(idx);
       } catch (err) {
         if (!cancelled) {
-          // Secours hors-ligne : si on a téléchargé ce chapitre en IndexedDB, on l'ouvre sans réseau !
-          const fallbackUrl = initialChapterUrl || manga.last_read_chapter_url;
-          const offlineRec = fallbackUrl ? await getOfflineChapter(fallbackUrl) : null;
-          if (!cancelled && offlineRec) {
-            setChapters([
-              {
-                number: offlineRec.chapterNumber,
-                title: offlineRec.chapterTitle,
-                url: offlineRec.chapterUrl,
-              },
-            ]);
-            setActiveIndex(0);
+          // Secours hors-ligne complet : charge TOUS les chapitres téléchargés de cette œuvre !
+          const offlineData = await listOfflineChaptersForManga(manga.manga_url);
+          if (!cancelled && offlineData.chapters.length > 0) {
+            const list = offlineData.chapters;
+            setChapters(list);
+
+            let idx = 0;
+            if (initialChapterUrl) {
+              const clickedIdx = list.findIndex((c) => c.url === initialChapterUrl);
+              idx = clickedIdx !== -1 ? clickedIdx : 0;
+            } else {
+              const lastNum = Number(manga.last_read_chapter) || 0;
+              const matchIdx = list.findIndex((c) => c.number >= lastNum);
+              idx = matchIdx !== -1 ? matchIdx : 0;
+            }
+            setActiveIndex(idx);
           } else {
-            setError(err.message || 'Impossible de récupérer la liste des chapitres.');
+            const fallbackUrl = initialChapterUrl || manga.last_read_chapter_url;
+            const offlineRec = fallbackUrl ? await getOfflineChapter(fallbackUrl) : null;
+            if (!cancelled && offlineRec) {
+              setChapters([
+                {
+                  number: offlineRec.chapterNumber,
+                  title: offlineRec.chapterTitle,
+                  url: offlineRec.chapterUrl,
+                },
+              ]);
+              setActiveIndex(0);
+            } else {
+              setError(err.message || 'Impossible de récupérer la liste des chapitres.');
+            }
           }
         }
       } finally {
@@ -1195,26 +1221,26 @@ export default function Reader({
         }`}
       >
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4">
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-2.5">
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:text-white"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-zinc-700 hover:text-white"
             >
               <ArrowLeft className="h-4 w-4" />
-              <span className="hidden sm:inline">Retour</span>
+              <span className="hidden md:inline">Retour</span>
             </button>
 
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h1 className="truncate text-sm font-bold text-zinc-100">{manga.title}</h1>
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <h1 className="min-w-0 truncate text-sm font-bold text-zinc-100">{manga.title}</h1>
                 {isOfflineChapter && (
                   <span
                     title="Chapitre lu depuis le stockage local hors-ligne"
                     className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300"
                   >
                     <WifiOff className="h-2.5 w-2.5" />
-                    Hors-ligne
+                    <span className="hidden md:inline">Hors-ligne</span>
                   </span>
                 )}
               </div>
@@ -1225,13 +1251,13 @@ export default function Reader({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
             {chapters.length > 0 && (
               <select
                 aria-label="Sélectionner un chapitre"
                 value={activeIndex}
                 onChange={(e) => goToChapterIndex(Number(e.target.value))}
-                className="max-w-[130px] rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none sm:max-w-[175px]"
+                className="hidden max-w-[140px] rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none sm:block md:max-w-[175px]"
               >
                 {chapters.map((ch, idx) => (
                   <option key={ch.url} value={idx}>
@@ -1253,7 +1279,7 @@ export default function Reader({
                 }`}
               >
                 {autoScroll ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                <span className="hidden md:inline">{autoScroll ? 'Pause' : 'Auto'}</span>
+                <span className="hidden lg:inline">{autoScroll ? 'Pause' : 'Auto'}</span>
               </button>
             )}
 
@@ -1360,7 +1386,7 @@ export default function Reader({
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Réglages</span>
+              <span className="hidden lg:inline">Réglages</span>
             </button>
           </div>
         </div>

@@ -151,6 +151,7 @@ export default function MangaDetail({
   onSetManualChapter,
   onSwitchSource,
   onCompareTitle,
+  onOfflineChanged,
   onMangaUpdated,
 }) {
   const [chapters, setChapters] = useState([]);
@@ -176,7 +177,8 @@ export default function MangaDetail({
   const [savingNote, setSavingNote] = useState(false);
   const [noteSavedOk, setNoteSavedOk] = useState(false);
   const [newTagInput, setNewTagInput] = useState('');
-  const [offlineInfo, setOfflineInfo] = useState({ urls: new Set(), count: 0, totalBytes: 0 });
+  const [offlineInfo, setOfflineInfo] = useState({ urls: new Set(), chapters: [], count: 0, totalBytes: 0 });
+  const [offlineFallbackActive, setOfflineFallbackActive] = useState(false);
   const [downloadingUrl, setDownloadingUrl] = useState(null);
   const [downloadProgress, setDownloadProgress] = useState(null); // { label, done, total }
   const [offlineError, setOfflineError] = useState(null);
@@ -209,7 +211,8 @@ export default function MangaDetail({
   const refreshOfflineList = useCallback(async () => {
     const info = await listOfflineChaptersForManga(manga.manga_url);
     setOfflineInfo(info);
-  }, [manga.manga_url]);
+    onOfflineChanged?.();
+  }, [manga.manga_url, onOfflineChanged]);
 
   useEffect(() => {
     refreshOfflineList();
@@ -232,6 +235,7 @@ export default function MangaDetail({
         const data = await api.getChapters(manga.preferred_source, manga.manga_url, { refresh });
         const list = data.chapters || [];
         setChapters(list);
+        setOfflineFallbackActive(false);
 
         if (manga.id && list.length > 0) {
           const maxCh = list[list.length - 1].number;
@@ -253,7 +257,16 @@ export default function MangaDetail({
           }
         }
       } catch (err) {
-        setError(err.message || 'Impossible de charger les chapitres.');
+        // Mode hors-ligne : affiche automatiquement tous les chapitres téléchargés pour cette œuvre !
+        const offlineData = await listOfflineChaptersForManga(manga.manga_url);
+        if (offlineData.chapters.length > 0) {
+          setChapters(offlineData.chapters);
+          setOfflineInfo(offlineData);
+          setOfflineFallbackActive(true);
+          setError(null);
+        } else {
+          setError(err.message || 'Impossible de charger les chapitres.');
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
@@ -1483,6 +1496,17 @@ export default function MangaDetail({
             </button>
           </div>
         </div>
+
+        {offlineFallbackActive && (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-200">
+            <WifiOff className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>
+              Mode hors-ligne : affichage de tes <strong>{chapters.length}</strong> chapitre
+              {chapters.length > 1 ? 's' : ''} téléchargé{chapters.length > 1 ? 's' : ''} sur cet
+              appareil.
+            </span>
+          </div>
+        )}
 
         {/* Alerte de chapitres manquants détectés sur la source */}
         {missingGaps.totalMissing > 0 && (
