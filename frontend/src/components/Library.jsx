@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   RefreshCw,
@@ -29,8 +29,10 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { api } from '../api/client.js';
+import { extractDominantColor } from '../utils/dominantColor.js';
 
 const STATUS_LABELS = {
   READING: 'En cours',
@@ -153,11 +155,12 @@ export default function Library({
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState(() => {
     try {
-      return localStorage.getItem('scan-library-view') || 'cards';
+      return localStorage.getItem('scan-library-view') || 'posters';
     } catch {
-      return 'cards';
+      return 'posters';
     }
   });
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [editingValue, setEditingValue] = useState('');
@@ -166,6 +169,19 @@ export default function Library({
 
   const fileInputRef = useRef(null);
   const catchupScrollRef = useRef(null);
+  const toolsMenuRef = useRef(null);
+  const [heroAccent, setHeroAccent] = useState(null);
+
+  useEffect(() => {
+    if (!showToolsMenu) return undefined;
+    function handleOutsideClick(e) {
+      if (toolsMenuRef.current && !toolsMenuRef.current.contains(e.target)) {
+        setShowToolsMenu(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showToolsMenu]);
 
   function changeViewMode(mode) {
     setViewMode(mode);
@@ -457,100 +473,156 @@ export default function Library({
   const heroCover = heroItem ? getCoverSrc(heroItem, sourceDomains) : null;
   const heroExternal = heroItem && String(heroItem.preferred_source).toLowerCase() === 'japscan';
 
+  useEffect(() => {
+    let cancelled = false;
+    setHeroAccent(null);
+    if (!heroCover) return;
+    extractDominantColor(heroCover).then((col) => {
+      if (!cancelled && col) setHeroAccent(col);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [heroCover]);
+
   return (
-    <div className="space-y-6">
-      {/* 1. Bandeau Hero "Reprendre ta lecture" + 4 mini stats */}
+    <div className="space-y-8">
+      {/* 1. Grand Hero plein cadre façon Netflix / Apple TV+ + barre de stats en verre dépoli */}
       {!loading && heroItem && !searchQuery && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          {/* Hero Card */}
-          <section className="keep-dark relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/70 p-4 sm:p-5 lg:col-span-8">
-            {heroCover && (
-              <img
-                src={heroCover}
-                alt=""
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover opacity-20 blur-2xl"
-              />
-            )}
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-zinc-950/90 via-zinc-950/75 to-zinc-950/40" />
+        <section
+          className="keep-dark relative overflow-hidden rounded-3xl border border-white/10 bg-zinc-950 shadow-[0_28px_70px_-24px_rgba(0,0,0,0.9)]"
+          style={
+            heroAccent
+              ? {
+                  borderColor: `rgba(${heroAccent.rgb}, 0.32)`,
+                  boxShadow: `0 28px 80px -24px rgba(${heroAccent.rgb}, 0.35), 0 18px 45px -20px rgba(0,0,0,0.85)`,
+                }
+              : undefined
+          }
+        >
+          {/* Fond panoramique cinématique */}
+          {heroCover ? (
+            <img
+              src={heroCover}
+              alt=""
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full scale-125 object-cover object-center opacity-40 blur-2xl saturate-125"
+            />
+          ) : (
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-indigo-950/70 via-zinc-950 to-black" />
+          )}
 
-            <div className="relative flex items-center gap-4">
-              <button
-                type="button"
-                onClick={() => onOpenDetail(heroItem)}
-                className="relative h-32 w-24 shrink-0 overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-800 shadow-xl sm:h-36 sm:w-26"
-              >
-                {heroCover ? (
-                  <img
-                    src={heroCover}
-                    alt={`Couverture de ${heroItem.title}`}
-                    fetchPriority="high"
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center text-zinc-600">
-                    <BookOpen className="h-8 w-8" />
-                  </div>
-                )}
-              </button>
+          {/* Halos & vignettes cinéma */}
+          {heroAccent && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+              style={{
+                background: `radial-gradient(ellipse 65% 80% at 80% 20%, rgba(${heroAccent.rgb}, 0.38), transparent 70%)`,
+              }}
+            />
+          )}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/95 via-black/75 to-black/35" />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-transparent to-black/25" />
 
-              <div className="min-w-0 flex-1 space-y-2.5">
+          {/* Contenu principal Hero */}
+          <div className="relative flex flex-col justify-between gap-6 p-5 sm:min-h-[320px] sm:p-7 lg:p-9">
+            <div className="flex items-center justify-between gap-6">
+              {/* Colonne gauche : badges, titre géant, progression & CTA */}
+              <div className="min-w-0 flex-1 space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/20 px-2.5 py-0.5 font-semibold text-indigo-300">
-                    <Flame className="h-3 w-3" />
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/20 px-3 py-1 font-semibold uppercase tracking-wider text-indigo-200 backdrop-blur-md">
+                    <Flame className="h-3.5 w-3.5 text-indigo-400" />
                     Reprendre ta lecture
                   </span>
-                  <span className="rounded bg-zinc-800/90 px-2 py-0.5 text-zinc-300">
+                  <span className="rounded-full border border-white/10 bg-white/10 px-2.5 py-1 font-medium text-zinc-200 backdrop-blur-md">
                     {heroItem.preferred_source}
                   </span>
                   {heroMeta.unreadCount > 0 && (
-                    <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-semibold text-emerald-300">
-                      +{heroMeta.unreadCount} à lire
+                    <span className="rounded-full bg-emerald-500/90 px-2.5 py-1 font-bold text-zinc-950 shadow">
+                      +{heroMeta.unreadCount} nouveau{heroMeta.unreadCount > 1 ? 'x' : ''}
+                    </span>
+                  )}
+                  {Number(heroItem.rating) > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-500/15 px-2.5 py-1 font-semibold text-amber-300 backdrop-blur-md">
+                      <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                      {heroItem.rating}/5
                     </span>
                   )}
                 </div>
 
-                <h2 className="line-clamp-2 text-lg font-bold tracking-tight text-white sm:text-xl">
-                  {heroItem.title}
-                </h2>
+                {/* Sur mobile : mini cover à côté du titre pour garder un impact visuel fort */}
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => onOpenDetail(heroItem)}
+                    className="relative h-28 w-20 shrink-0 overflow-hidden rounded-xl border border-white/15 bg-zinc-900 shadow-2xl sm:hidden"
+                  >
+                    {heroCover ? (
+                      <img
+                        src={heroCover}
+                        alt={`Couverture de ${heroItem.title}`}
+                        fetchPriority="high"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                        <BookOpen className="h-7 w-7" />
+                      </div>
+                    )}
+                  </button>
 
-                <div className="max-w-md space-y-1">
+                  <div className="min-w-0 space-y-2">
+                    <h2 className="font-display line-clamp-2 text-2xl font-extrabold tracking-tight text-white drop-shadow-sm sm:text-4xl">
+                      {heroItem.title}
+                    </h2>
+                    {heroItem.personal_note && (
+                      <p className="line-clamp-1 text-xs italic text-zinc-300/90">
+                        « {heroItem.personal_note} »
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Barre de progression cinéma */}
+                <div className="max-w-lg space-y-1.5">
                   <div className="flex items-center justify-between text-xs text-zinc-300">
-                    <span>
-                      {heroMeta.lastRead > 0 ? `Ch. ${heroMeta.lastRead}` : 'Pas commencé'}
-                      {heroMeta.latest > 0 ? ` / ${heroMeta.latest}` : ''}
+                    <span className="font-medium">
+                      {heroMeta.lastRead > 0 ? `Chapitre ${heroMeta.lastRead}` : 'Pas encore commencé'}
+                      {heroMeta.latest > 0 ? ` sur ${heroMeta.latest}` : ''}
                       {heroMeta.isMidChapter && heroItem.last_read_page > 1
                         ? ` · Page ${heroItem.last_read_page}`
                         : ''}
                     </span>
-                    <span className="font-semibold text-indigo-300">{heroMeta.progressPct}%</span>
+                    <span className="font-bold text-indigo-300">{heroMeta.progressPct}%</span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800/90">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-white/10 backdrop-blur-xs">
                     <div
-                      className="h-full rounded-full bg-indigo-500 transition-all"
+                      className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-indigo-400 shadow-[0_0_12px_var(--color-indigo-500)] transition-all"
                       style={{ width: `${heroMeta.progressPct}%` }}
                     />
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {/* Boutons CTA principaux */}
+                <div className="flex flex-wrap items-center gap-3 pt-1">
                   {heroExternal ? (
                     <a
                       href={heroItem.last_read_chapter_url || heroItem.manga_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-indigo-500"
+                      className="cinema-glow-btn inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white transition hover:scale-[1.02] hover:bg-indigo-500"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <ExternalLink className="h-4 w-4" />
                       Ouvrir sur Japscan
                     </a>
                   ) : (
                     <button
                       type="button"
                       onClick={() => onOpenReader(heroItem, heroMeta.resumeMode)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-lg transition hover:bg-indigo-500"
+                      className="cinema-glow-btn inline-flex items-center gap-2 rounded-2xl bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white transition hover:scale-[1.02] hover:bg-indigo-500"
                     >
-                      <Play className="h-3.5 w-3.5 fill-current" />
+                      <Play className="h-4 w-4 fill-current" />
                       {heroMeta.actionLabel}
                     </button>
                   )}
@@ -558,91 +630,139 @@ export default function Library({
                   <button
                     type="button"
                     onClick={() => onOpenDetail(heroItem)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-600 hover:text-white"
+                    className="inline-flex items-center gap-2 rounded-2xl border border-white/15 bg-white/10 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-md transition hover:bg-white/20"
                   >
-                    <ListOrdered className="h-3.5 w-3.5" />
-                    Fiche
+                    <ListOrdered className="h-4 w-4" />
+                    Voir la fiche
                   </button>
                 </div>
               </div>
-            </div>
-          </section>
 
-          {/* 4 Stats personnelles (cliquables pour ouvrir le profil & la heatmap) */}
-          <section
-            onClick={() => onOpenStats?.()}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onOpenStats?.();
-              }
-            }}
-            title="Cliquer pour ouvrir tes statistiques, ton rang et ta heatmap d’activité"
-            className="grid cursor-pointer grid-cols-2 gap-2.5 lg:col-span-4"
-          >
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5 transition hover:border-indigo-500/50">
-              <div className="flex items-center justify-between text-zinc-400">
-                <span className="text-[11px] font-medium">En cours</span>
-                <BookMarked className="h-4 w-4 text-indigo-400" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.READING}</p>
-            </div>
-
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5 transition hover:border-emerald-500/50">
-              <div className="flex items-center justify-between text-zinc-400">
-                <span className="text-[11px] font-medium">Chapitres lus</span>
-                <BookOpen className="h-4 w-4 text-emerald-400" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.totalChaptersRead}</p>
+              {/* Poster cinéma flottant à droite (tablette / PC) */}
+              <button
+                type="button"
+                onClick={() => onOpenDetail(heroItem)}
+                className="group relative hidden h-56 w-40 shrink-0 overflow-hidden rounded-2xl border border-white/20 bg-zinc-900 shadow-2xl transition duration-300 hover:-translate-y-1 hover:scale-[1.02] sm:block lg:h-64 lg:w-44"
+                style={
+                  heroAccent
+                    ? { boxShadow: `0 22px 50px -12px rgba(${heroAccent.rgb}, 0.65)` }
+                    : undefined
+                }
+              >
+                {heroCover ? (
+                  <img
+                    src={heroCover}
+                    alt={`Couverture de ${heroItem.title}`}
+                    fetchPriority="high"
+                    className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-zinc-600">
+                    <BookOpen className="h-10 w-10" />
+                  </div>
+                )}
+              </button>
             </div>
 
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5 transition hover:border-amber-500/50">
-              <div className="flex items-center justify-between text-zinc-400">
-                <span className="text-[11px] font-medium">À rattraper</span>
-                <Sparkles className="h-4 w-4 text-amber-400" />
+            {/* Barre de stats intégrée en verre dépoli (remplace les 4 boîtes grises) */}
+            <div
+              onClick={() => onOpenStats?.()}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onOpenStats?.();
+                }
+              }}
+              title="Cliquer pour ouvrir tes statistiques, ton rang et ta heatmap"
+              className="grid cursor-pointer grid-cols-2 gap-3 rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 backdrop-blur-xl transition hover:border-white/20 hover:bg-white/[0.1] sm:grid-cols-4"
+            >
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300">
+                  <BookMarked className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[10px] font-medium uppercase tracking-wide text-zinc-400">
+                    En cours
+                  </p>
+                  <p className="text-base font-bold leading-tight text-white">{stats.READING}</p>
+                </div>
               </div>
-              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.seriesWithUnread}</p>
-            </div>
 
-            <div className="flex flex-col justify-between rounded-2xl border border-zinc-800/90 bg-zinc-900/50 p-3.5 transition hover:border-cyan-500/50">
-              <div className="flex items-center justify-between text-zinc-400">
-                <span className="text-[11px] font-medium">Terminées</span>
-                <Trophy className="h-4 w-4 text-cyan-400" />
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+                  <BookOpen className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[10px] font-medium uppercase tracking-wide text-zinc-400">
+                    Chapitres lus
+                  </p>
+                  <p className="text-base font-bold leading-tight text-white">
+                    {stats.totalChaptersRead.toLocaleString('fr-FR')}
+                  </p>
+                </div>
               </div>
-              <p className="mt-2 text-2xl font-bold text-zinc-100">{stats.COMPLETED}</p>
+
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[10px] font-medium uppercase tracking-wide text-zinc-400">
+                    À rattraper
+                  </p>
+                  <p className="text-base font-bold leading-tight text-white">
+                    {stats.seriesWithUnread}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-cyan-500/20 text-cyan-300">
+                  <Trophy className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[10px] font-medium uppercase tracking-wide text-zinc-400">
+                    Terminées
+                  </p>
+                  <p className="text-base font-bold leading-tight text-white">{stats.COMPLETED}</p>
+                </div>
+              </div>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
       )}
 
-      {/* 1b. Carrousel horizontal "À rattraper" (style Netflix) */}
+      {/* 1b. Carrousel horizontal "À rattraper" (posters cinéma façon Netflix) */}
       {!loading && unreadCarouselItems.length > 0 && !searchQuery && (
-        <section className="space-y-2.5">
+        <section className="space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="inline-flex items-center gap-1.5 text-sm font-bold tracking-tight text-zinc-100">
+            <h2 className="font-display inline-flex items-center gap-2 text-base font-bold tracking-tight text-zinc-100 sm:text-lg">
               <Sparkles className="h-4 w-4 text-emerald-400" />
-              À rattraper ({unreadCarouselItems.length})
+              À rattraper
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-300">
+                {unreadCarouselItems.length}
+              </span>
             </h2>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() =>
-                  catchupScrollRef.current?.scrollBy({ left: -320, behavior: 'smooth' })
+                  catchupScrollRef.current?.scrollBy({ left: -340, behavior: 'smooth' })
                 }
                 aria-label="Défiler à gauche"
-                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-zinc-300 transition hover:border-indigo-500/60 hover:text-white"
+                className="rounded-full border border-white/10 bg-zinc-900/80 p-1.5 text-zinc-300 backdrop-blur transition hover:border-indigo-500/60 hover:text-white"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() =>
-                  catchupScrollRef.current?.scrollBy({ left: 320, behavior: 'smooth' })
+                  catchupScrollRef.current?.scrollBy({ left: 340, behavior: 'smooth' })
                 }
                 aria-label="Défiler à droite"
-                className="rounded-lg border border-zinc-800 bg-zinc-900 p-1 text-zinc-300 transition hover:border-indigo-500/60 hover:text-white"
+                className="rounded-full border border-white/10 bg-zinc-900/80 p-1.5 text-zinc-300 backdrop-blur transition hover:border-indigo-500/60 hover:text-white"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -651,7 +771,7 @@ export default function Library({
 
           <div
             ref={catchupScrollRef}
-            className="flex gap-3 overflow-x-auto pb-2 scroll-smooth"
+            className="flex gap-3.5 overflow-x-auto pb-2 pt-1 scroll-smooth"
           >
             {unreadCarouselItems.map((item) => {
               const coverSrc = getCoverSrc(item, sourceDomains);
@@ -661,7 +781,7 @@ export default function Library({
               return (
                 <article
                   key={`catchup-${item.id}`}
-                  className="keep-dark group relative w-32 shrink-0 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900 shadow-sm transition hover:border-emerald-500/60 sm:w-36"
+                  className="keep-dark group relative w-36 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-zinc-900 shadow-xl transition duration-300 hover:-translate-y-1 hover:border-emerald-400/60 hover:shadow-2xl sm:w-40"
                 >
                   <button
                     type="button"
@@ -716,65 +836,118 @@ export default function Library({
         </section>
       )}
 
-      {/* 2. Barre d'actions Bibliothèque */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h2 className="text-lg font-bold tracking-tight text-zinc-100">Ma Bibliothèque</h2>
+      {/* 2. En-tête épuré de la Bibliothèque */}
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+        <div className="flex items-baseline gap-2.5">
+          <h2 className="font-display text-xl font-extrabold tracking-tight text-zinc-100 sm:text-2xl">
+            Ma Bibliothèque
+          </h2>
+          <span className="rounded-full bg-zinc-800/80 px-2.5 py-0.5 text-xs font-semibold text-zinc-400">
+            {items.length}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-700">
-            <input
-              type="checkbox"
-              checked={Boolean(autoRefreshEnabled)}
-              onChange={(e) => onToggleAutoRefresh?.(e.target.checked)}
-              className="h-3.5 w-3.5 accent-indigo-500"
-            />
-            <span>Vérif. auto / jour</span>
-          </label>
-
           <button
             type="button"
             onClick={handleRandomPick}
             disabled={items.length === 0}
             title="Tirer une œuvre au hasard (priorité à ta liste À lire)"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-600/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-600 hover:text-white disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/35 bg-indigo-500/10 px-3.5 py-1.5 text-xs font-semibold text-indigo-300 transition hover:bg-indigo-600 hover:text-white disabled:opacity-40"
           >
             <Dices className="h-3.5 w-3.5" />
-            Quoi lire ?
+            <span>Quoi lire ?</span>
           </button>
 
           <button
             type="button"
             onClick={onRefresh}
             disabled={refreshing || stats.READING === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700/80 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-indigo-500/60 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-3.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur transition hover:border-indigo-500/50 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-indigo-400' : ''}`} />
-            {refreshing ? 'Vérification...' : 'Vérifier les sorties'}
+            <span>{refreshing ? 'Vérification...' : 'Vérifier les sorties'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleExportJson}
-            disabled={items.length === 0}
-            title="Exporter ma bibliothèque en JSON"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Exporter
-          </button>
+          {/* Menu Options (Vérif auto, Filtre VO, Import/Export JSON) */}
+          <div ref={toolsMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowToolsMenu((v) => !v)}
+              aria-expanded={showToolsMenu}
+              title="Options de bibliothèque (vérif. auto, filtre VO, sauvegarde JSON)"
+              className={`relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                showToolsMenu || pubFilter !== 'ALL'
+                  ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
+                  : 'border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-zinc-700 hover:text-white'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Options</span>
+              {pubFilter !== 'ALL' && (
+                <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={importing}
-            title="Importer une sauvegarde JSON"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            {importing ? 'Import...' : 'Importer'}
-          </button>
+            {showToolsMenu && (
+              <div className="absolute right-0 top-full z-30 mt-2 w-64 space-y-3 rounded-2xl border border-zinc-800/90 bg-zinc-950/95 p-3.5 shadow-2xl backdrop-blur-xl">
+                <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-zinc-200">
+                  <span>Vérif. auto / jour</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(autoRefreshEnabled)}
+                    onChange={(e) => onToggleAutoRefresh?.(e.target.checked)}
+                    className="h-4 w-4 accent-indigo-500"
+                  />
+                </label>
+
+                <div className="space-y-1.5 border-t border-zinc-800/80 pt-3">
+                  <span className="block text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Statut officiel (VO)
+                  </span>
+                  <select
+                    aria-label="Filtrer par statut officiel"
+                    value={pubFilter}
+                    onChange={(e) => setPubFilter(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="ALL">Tous les statuts</option>
+                    <option value="FINISHED">Terminées (VO)</option>
+                    <option value="RELEASING">En cours (VO)</option>
+                    <option value="HIATUS">En pause (VO)</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 border-t border-zinc-800/80 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      handleExportJson();
+                    }}
+                    disabled={items.length === 0}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Exporter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      fileInputRef.current?.click();
+                    }}
+                    disabled={importing}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-white disabled:opacity-40"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {importing ? 'Import...' : 'Importer'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -958,9 +1131,9 @@ export default function Library({
         </div>
       )}
 
-      {/* 3. Onglets + Recherche locale + Tri + Switcher Cartes / Posters */}
-      <div className="flex flex-col gap-3 border-b border-zinc-800/80 pb-3.5 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap gap-1.5">
+      {/* 3. Pilules de filtres + Recherche & Tri verre dépoli */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="scrollbar-none -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5 lg:flex-wrap lg:overflow-visible">
           {[
             { key: 'ALL', label: 'Toutes' },
             { key: 'FAVORITES', label: 'Favoris', star: true },
@@ -968,83 +1141,82 @@ export default function Library({
             { key: 'READING', label: 'En cours' },
             { key: 'PLAN_TO_READ', label: 'À lire' },
             { key: 'COMPLETED', label: 'Terminées' },
-          ].map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setFilter(tab.key)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-                filter === tab.key
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'bg-zinc-900/70 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-              }`}
-            >
-              {tab.star && (
-                <Star
-                  className={`h-3.5 w-3.5 ${
-                    filter === tab.key ? 'fill-white text-white' : 'fill-amber-400 text-amber-400'
-                  }`}
-                />
-              )}
-              {tab.calendar && (
-                <CalendarDays
-                  className={`h-3.5 w-3.5 ${
-                    filter === tab.key ? 'text-white' : 'text-emerald-400'
-                  }`}
-                />
-              )}
-              {tab.label}
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[11px] ${
-                  filter === tab.key
-                    ? 'bg-indigo-500/60 text-white'
-                    : tab.calendar && stats[tab.key] > 0
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-zinc-800 text-zinc-400'
+          ].map((tab) => {
+            const active = filter === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setFilter(tab.key)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? 'cinema-glow-btn bg-indigo-600 text-white'
+                    : 'bg-zinc-900/65 text-zinc-400 hover:bg-zinc-800/90 hover:text-zinc-100'
                 }`}
               >
-                {stats[tab.key]}
-              </span>
-            </button>
-          ))}
+                {tab.star && (
+                  <Star
+                    className={`h-3.5 w-3.5 ${
+                      active ? 'fill-white text-white' : 'fill-amber-400 text-amber-400'
+                    }`}
+                  />
+                )}
+                {tab.calendar && (
+                  <CalendarDays
+                    className={`h-3.5 w-3.5 ${active ? 'text-white' : 'text-emerald-400'}`}
+                  />
+                )}
+                <span>{tab.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                    active
+                      ? 'bg-white/20 text-white'
+                      : tab.calendar && stats[tab.key] > 0
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-zinc-800/90 text-zinc-400'
+                  }`}
+                >
+                  {stats[tab.key]}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {items.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[150px] flex-1 sm:flex-initial">
+            <div className="relative min-w-[160px] flex-1 sm:flex-initial">
               <Search
                 aria-hidden="true"
-                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500"
               />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filtrer par titre..."
+                placeholder="Rechercher un titre..."
                 aria-label="Filtrer ma bibliothèque par titre"
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-900 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-full border border-zinc-800/90 bg-zinc-900/75 py-1.5 pl-8 pr-7 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Effacer la recherche"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
-            <select
-              aria-label="Filtrer par statut officiel"
-              value={pubFilter}
-              onChange={(e) => setPubFilter(e.target.value)}
-              className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="ALL">VO : Tous</option>
-              <option value="FINISHED">Terminées (VO)</option>
-              <option value="RELEASING">En cours (VO)</option>
-              <option value="HIATUS">En pause (VO)</option>
-            </select>
-
-            <div className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-400">
-              <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800/90 bg-zinc-900/75 px-3 py-1.5 text-xs text-zinc-400">
+              <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
               <select
                 aria-label="Trier la bibliothèque"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
-                className="bg-transparent text-xs text-zinc-200 focus:outline-none"
+                className="bg-transparent text-xs font-medium text-zinc-200 focus:outline-none"
               >
                 <option value="recent" className="bg-zinc-900">
                   Dernière lecture
@@ -1053,7 +1225,7 @@ export default function Library({
                   Dernières sorties
                 </option>
                 <option value="unread" className="bg-zinc-900">
-                  Plus de ch. non lus
+                  Plus de non lus
                 </option>
                 <option value="alpha" className="bg-zinc-900">
                   Titre (A → Z)
@@ -1067,29 +1239,16 @@ export default function Library({
               </select>
             </div>
 
-            {/* Switcher Vue Cartes / Posters / Fil des sorties */}
-            <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5">
-              <button
-                type="button"
-                onClick={() => changeViewMode('cards')}
-                title="Vue Cartes détaillées"
-                aria-label="Vue Cartes détaillées"
-                className={`rounded-md p-1.5 transition ${
-                  viewMode === 'cards'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                <LayoutList className="h-3.5 w-3.5" />
-              </button>
+            {/* Switcher Vue Posters / Cartes / Fil des sorties */}
+            <div className="inline-flex rounded-full border border-zinc-800/90 bg-zinc-900/75 p-0.5">
               <button
                 type="button"
                 onClick={() => changeViewMode('posters')}
-                title="Vue Posters (catalogue)"
+                title="Vue Galerie Posters"
                 aria-label="Vue Posters"
-                className={`rounded-md p-1.5 transition ${
+                className={`rounded-full p-1.5 transition ${
                   viewMode === 'posters'
-                    ? 'bg-indigo-600 text-white'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-100'
                 }`}
               >
@@ -1097,12 +1256,25 @@ export default function Library({
               </button>
               <button
                 type="button"
+                onClick={() => changeViewMode('cards')}
+                title="Vue Cartes détaillées"
+                aria-label="Vue Cartes détaillées"
+                className={`rounded-full p-1.5 transition ${
+                  viewMode === 'cards'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-100'
+                }`}
+              >
+                <LayoutList className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => changeViewMode('feed')}
                 title="Fil des sorties (par date)"
                 aria-label="Fil des sorties"
-                className={`rounded-md p-1.5 transition ${
+                className={`rounded-full p-1.5 transition ${
                   viewMode === 'feed'
-                    ? 'bg-indigo-600 text-white'
+                    ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-100'
                 }`}
               >
@@ -1276,7 +1448,7 @@ export default function Library({
                   </span>
                 </div>
 
-                <div className="divide-y divide-zinc-800/70 overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/45">
+                <div className="cinema-card divide-y divide-zinc-800/60 overflow-hidden rounded-2xl">
                   {group.items.map((item) => {
                     const meta = getResumeMeta(item);
                     const coverSrc = getCoverSrc(item, sourceDomains);
@@ -1343,7 +1515,7 @@ export default function Library({
                               href={item.last_read_chapter_url || item.manga_url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                              className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
                               Japscan
@@ -1352,7 +1524,7 @@ export default function Library({
                             <button
                               type="button"
                               onClick={() => onOpenReader(item, meta.resumeMode)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                              className="cinema-glow-btn inline-flex items-center gap-1 rounded-full bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                             >
                               <Play className="h-3 w-3 fill-current" />
                               Lire
@@ -1374,23 +1546,23 @@ export default function Library({
           )}
         </div>
       ) : viewMode === 'posters' ? (
-        /* VUE POSTERS (façon catalogue Netflix / Mihon) */
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+        /* VUE GALERIE POSTERS (façon Apple TV+ / Crunchyroll : couverture libre + infos propres en dessous) */
+        <div className="grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-3 sm:gap-x-5 sm:gap-y-7 md:grid-cols-4 lg:grid-cols-5">
           {visibleItems.map((item) => {
             const meta = getResumeMeta(item);
             const coverSrc = getCoverSrc(item, sourceDomains);
             const isExternal = String(item.preferred_source).toLowerCase() === 'japscan';
 
             return (
-              <article
-                key={item.id}
-                className={`keep-dark group relative overflow-hidden rounded-xl border bg-zinc-900 transition hover:-translate-y-0.5 hover:shadow-xl ${
-                  item.is_favorite
-                    ? 'border-amber-500/50'
-                    : 'border-zinc-800/90 hover:border-zinc-700'
-                }`}
-              >
-                <div className="relative aspect-[2/3] w-full overflow-hidden bg-zinc-800">
+              <article key={item.id} className="group flex flex-col">
+                {/* Poster plein cadre 2:3 */}
+                <div
+                  className={`keep-dark relative aspect-[2/3] w-full overflow-hidden rounded-2xl bg-zinc-900 shadow-xl ring-1 transition duration-300 group-hover:-translate-y-1.5 group-hover:shadow-2xl ${
+                    item.is_favorite
+                      ? 'ring-amber-400/60'
+                      : 'ring-white/10 group-hover:ring-indigo-400/55'
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => onOpenDetail(item)}
@@ -1403,95 +1575,114 @@ export default function Library({
                         alt={`Couverture de ${item.title}`}
                         loading="lazy"
                         decoding="async"
-                        className="img-fade-in h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                        className="img-fade-in h-full w-full object-cover transition duration-500 group-hover:scale-105"
                       />
                     ) : (
-                      <div className="flex h-full w-full items-center justify-center text-zinc-600">
-                        <BookOpen className="h-9 w-9" />
+                      <div className="flex h-full w-full items-center justify-center bg-zinc-800/80 text-zinc-600">
+                        <BookOpen className="h-10 w-10" />
                       </div>
                     )}
                   </button>
 
-                  {/* Dégradé sombre bas de poster */}
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black via-black/75 to-transparent" />
+                  {/* Léger vignettage bas pour faire ressortir la barre de progression et le bouton Play */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-black/80 via-black/25 to-transparent" />
 
-                  {/* Badge +N en haut à gauche */}
+                  {/* Badge minimal en haut à gauche (+N non lus OU note ★) */}
                   {meta.unreadCount > 0 ? (
-                    <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[11px] font-bold text-zinc-950 shadow">
+                    <span className="pointer-events-none absolute left-2.5 top-2.5 inline-flex items-center gap-0.5 rounded-full bg-emerald-500 px-2 py-0.5 text-[11px] font-bold text-zinc-950 shadow-md">
                       <Sparkles className="h-3 w-3" />+{meta.unreadCount}
                     </span>
                   ) : Number(item.rating) > 0 ? (
-                    <span className="pointer-events-none absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-md bg-black/75 px-1.5 py-0.5 text-[11px] font-bold text-amber-300 backdrop-blur">
+                    <span className="pointer-events-none absolute left-2.5 top-2.5 inline-flex items-center gap-0.5 rounded-full bg-black/70 px-2 py-0.5 text-[11px] font-bold text-amber-300 backdrop-blur-md">
                       <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
                       {item.rating}
                     </span>
                   ) : null}
 
-                  {/* Bouton Favori ⭐ en haut à droite */}
+                  {/* Bouton Favori ⭐ discret en haut à droite */}
                   <button
                     type="button"
                     onClick={() => onToggleFavorite?.(item)}
                     title={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
                     aria-label={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
-                    className={`absolute right-2 top-2 rounded-full p-1.5 backdrop-blur transition ${
+                    className={`absolute right-2.5 top-2.5 rounded-full p-1.5 backdrop-blur-md transition ${
                       item.is_favorite
                         ? 'bg-amber-500/25 text-amber-300'
-                        : 'bg-black/50 text-zinc-300 opacity-85 hover:text-amber-300'
+                        : 'bg-black/45 text-white/80 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-black/70 hover:text-amber-300'
                     }`}
                   >
                     <Star className={`h-3.5 w-3.5 ${item.is_favorite ? 'fill-current' : ''}`} />
                   </button>
 
-                  {/* Infos + bouton lecture rapide en bas du poster */}
-                  <div className="absolute inset-x-0 bottom-0 p-2.5">
-                    <div className="mb-1 flex items-center justify-between gap-1 text-[10px]">
-                      <span className="truncate rounded bg-black/65 px-1.5 py-0.5 font-medium text-indigo-300 backdrop-blur">
-                        {item.preferred_source}
-                      </span>
-                      <span className="shrink-0 font-semibold text-zinc-200">
-                        {meta.lastRead > 0 ? `Ch.${meta.lastRead}` : 'Nouveau'}
-                        {meta.latest > 0 ? `/${meta.latest}` : ''}
-                      </span>
-                    </div>
-
+                  {/* Bouton lecture flottant circulaire en bas à droite */}
+                  {isExternal ? (
+                    <a
+                      href={item.last_read_chapter_url || item.manga_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`Ouvrir ${item.title} sur Japscan`}
+                      aria-label={`Ouvrir ${item.title} sur Japscan`}
+                      className="cinema-glow-btn absolute bottom-3 right-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg transition duration-200 hover:scale-110 hover:bg-indigo-500 sm:translate-y-1 sm:opacity-90 sm:group-hover:translate-y-0 sm:group-hover:opacity-100"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                    </a>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => onOpenDetail(item)}
-                      className="line-clamp-2 text-left text-xs font-bold leading-snug text-white hover:text-indigo-300"
+                      onClick={() => onOpenReader(item, meta.resumeMode)}
+                      title={`${meta.actionLabel} — ${item.title}`}
+                      aria-label={`${meta.actionLabel} — ${item.title}`}
+                      className="cinema-glow-btn absolute bottom-3 right-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg transition duration-200 hover:scale-110 hover:bg-indigo-500 sm:translate-y-1 sm:opacity-90 sm:group-hover:translate-y-0 sm:group-hover:opacity-100"
                     >
-                      {item.title}
+                      <Play className="ml-0.5 h-4 w-4 fill-current" />
                     </button>
+                  )}
 
-                    <div className="mt-2 flex items-center gap-1.5">
-                      {isExternal ? (
-                        <a
-                          href={item.last_read_chapter_url || item.manga_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600/95 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          Japscan
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onOpenReader(item, meta.resumeMode)}
-                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600/95 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
-                        >
-                          <Play className="h-3 w-3 fill-current" />
-                          {meta.lastRead > 0 ? 'Reprendre' : 'Lire'}
-                        </button>
-                      )}
+                  {/* Barre de progression ultra-fine collée au bord inférieur */}
+                  {meta.progressPct > 0 && (
+                    <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/15">
+                      <div
+                        className={`h-full transition-all ${
+                          meta.unreadCount > 0 ? 'bg-indigo-400' : 'bg-emerald-400'
+                        }`}
+                        style={{ width: `${meta.progressPct}%` }}
+                      />
                     </div>
-                  </div>
+                  )}
+                </div>
 
-                  {/* Barre de progression collée tout en bas */}
-                  <div className="absolute inset-x-0 bottom-0 h-1 bg-zinc-800/80">
-                    <div
-                      className={`h-full ${meta.unreadCount > 0 ? 'bg-indigo-500' : 'bg-emerald-500'}`}
-                      style={{ width: `${meta.progressPct}%` }}
-                    />
+                {/* Métadonnées propres SOUS le poster */}
+                <div className="mt-2.5 px-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenDetail(item)}
+                    className="line-clamp-2 text-left text-[13px] font-bold leading-snug text-zinc-100 transition group-hover:text-indigo-400 sm:text-sm"
+                    title={item.title}
+                  >
+                    {item.title}
+                  </button>
+
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+                    <span className="truncate">
+                      <span className="font-medium text-zinc-300">
+                        {meta.lastRead > 0 ? `Ch. ${meta.lastRead}` : 'À lire'}
+                        {meta.latest > 0 ? ` / ${meta.latest}` : ''}
+                      </span>
+                      <span className="mx-1 opacity-50">·</span>
+                      <span>{item.preferred_source}</span>
+                    </span>
+
+                    {meta.unreadCount > 0 && Number(item.rating) > 0 ? (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-amber-400">
+                        <Star className="h-2.5 w-2.5 fill-current" />
+                        {item.rating}
+                      </span>
+                    ) : meta.latest > 0 && meta.lastRead >= meta.latest ? (
+                      <CheckCircle2
+                        title="À jour"
+                        className="h-3.5 w-3.5 shrink-0 text-emerald-400"
+                      />
+                    ) : null}
                   </div>
                 </div>
               </article>
@@ -1499,7 +1690,7 @@ export default function Library({
           })}
         </div>
       ) : (
-        /* VUE CARTES DÉTAILLÉES */
+        /* VUE CARTES CINÉMA DÉTAILLÉES */
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {visibleItems.map((item) => {
             const { lastRead, latest, unreadCount, progressPct, isMidChapter, actionLabel, resumeMode } =
@@ -1512,10 +1703,8 @@ export default function Library({
             return (
               <article
                 key={item.id}
-                className={`group flex flex-col justify-between gap-3 overflow-hidden rounded-xl border bg-zinc-900/60 p-3.5 transition hover:bg-zinc-900 ${
-                  item.is_favorite
-                    ? 'border-amber-500/40 hover:border-amber-500/60'
-                    : 'border-zinc-800/90 hover:border-zinc-700'
+                className={`cinema-card group flex flex-col justify-between gap-3.5 overflow-hidden rounded-2xl p-4 hover:-translate-y-0.5 ${
+                  item.is_favorite ? 'ring-1 ring-amber-500/40' : ''
                 }`}
               >
                 {/* Partie haute : Couverture + Infos */}
@@ -1523,7 +1712,7 @@ export default function Library({
                   <button
                     type="button"
                     onClick={() => onOpenDetail(item)}
-                    className="relative h-32 w-24 shrink-0 overflow-hidden rounded-lg bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    className="keep-dark relative h-36 w-[6.25rem] shrink-0 overflow-hidden rounded-xl bg-zinc-800 shadow-lg ring-1 ring-white/10 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                     title={`Voir les chapitres de ${item.title}`}
                   >
                     {coverSrc ? (
@@ -1532,7 +1721,7 @@ export default function Library({
                         alt={`Couverture de ${item.title}`}
                         loading="lazy"
                         decoding="async"
-                        className="img-fade-in h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                        className="img-fade-in h-full w-full object-cover transition duration-500 group-hover:scale-105"
                       />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-zinc-600">
@@ -1541,8 +1730,8 @@ export default function Library({
                     )}
 
                     {unreadCount > 0 && (
-                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-md bg-emerald-500/95 px-1.5 py-0.5 text-[11px] font-bold text-zinc-950 shadow">
-                        <Sparkles className="h-3 w-3" />+{unreadCount}
+                      <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-full bg-emerald-500 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950 shadow">
+                        <Sparkles className="h-2.5 w-2.5" />+{unreadCount}
                       </span>
                     )}
                   </button>
@@ -1553,7 +1742,7 @@ export default function Library({
                         <button
                           type="button"
                           onClick={() => onOpenDetail(item)}
-                          className="line-clamp-2 text-left text-sm font-semibold leading-snug text-zinc-100 transition hover:text-indigo-300"
+                          className="line-clamp-2 text-left text-sm font-bold leading-snug text-zinc-100 transition hover:text-indigo-400"
                           title={`Voir les chapitres de ${item.title}`}
                         >
                           {item.title}
@@ -1564,7 +1753,7 @@ export default function Library({
                           onClick={() => onToggleFavorite?.(item)}
                           title={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
                           aria-label={item.is_favorite ? 'Retirer des favoris' : 'Épingler en favori'}
-                          className={`shrink-0 rounded-md p-1 transition ${
+                          className={`shrink-0 rounded-full p-1 transition ${
                             item.is_favorite
                               ? 'text-amber-400 hover:bg-amber-500/15'
                               : 'text-zinc-600 hover:bg-zinc-800 hover:text-amber-300'
@@ -1574,13 +1763,13 @@ export default function Library({
                         </button>
                       </div>
 
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-medium text-indigo-300">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 font-semibold text-indigo-300">
                           {item.preferred_source}
                         </span>
                         {item.publication_status && PUB_STATUS_PILLS[item.publication_status] && (
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
                               PUB_STATUS_PILLS[item.publication_status].className
                             }`}
                           >
@@ -1588,7 +1777,7 @@ export default function Library({
                           </span>
                         )}
                         {Number(item.rating) > 0 && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
                             <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
                             {item.rating}/5
                           </span>
@@ -1596,13 +1785,13 @@ export default function Library({
                       </div>
 
                       {Array.isArray(item.tags) && item.tags.length > 0 && (
-                        <div className="mt-1 flex flex-wrap gap-1">
+                        <div className="mt-1.5 flex flex-wrap gap-1">
                           {item.tags.slice(0, 3).map((tag) => (
                             <button
                               key={tag}
                               type="button"
                               onClick={() => setSelectedTag(tag)}
-                              className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.2 text-[10px] font-medium text-indigo-300 hover:bg-indigo-500/20"
+                              className="rounded-full bg-zinc-800/80 px-2 py-0.5 text-[10px] font-medium text-zinc-300 transition hover:bg-indigo-500/20 hover:text-indigo-200"
                             >
                               {tag}
                             </button>
@@ -1620,7 +1809,7 @@ export default function Library({
                         </p>
                       )}
 
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
                         {releaseInfo ? (
                           <span
                             className={`inline-flex items-center gap-1 font-medium ${
@@ -1642,7 +1831,7 @@ export default function Library({
                     </div>
 
                     {/* Progression + édition rapide du chapitre */}
-                    <div className="mt-2 space-y-1">
+                    <div className="mt-2.5 space-y-1.5">
                       {isEditing ? (
                         <form
                           onSubmit={(e) => submitEditingChapter(e, item)}
@@ -1657,12 +1846,12 @@ export default function Library({
                             value={editingValue}
                             onChange={(e) => setEditingValue(e.target.value)}
                             aria-label={`Définir le chapitre lu pour ${item.title}`}
-                            className="w-16 rounded border border-indigo-500 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-100 focus:outline-none"
+                            className="w-16 rounded-lg border border-indigo-500 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-100 focus:outline-none"
                           />
                           <button
                             type="submit"
                             title="Valider le chapitre"
-                            className="rounded bg-indigo-600 p-1 text-white hover:bg-indigo-500"
+                            className="rounded-lg bg-indigo-600 p-1 text-white hover:bg-indigo-500"
                           >
                             <Check className="h-3 w-3" />
                           </button>
@@ -1670,7 +1859,7 @@ export default function Library({
                             type="button"
                             onClick={() => setEditingId(null)}
                             title="Annuler"
-                            className="rounded bg-zinc-800 p-1 text-zinc-400 hover:text-white"
+                            className="rounded-lg bg-zinc-800 p-1 text-zinc-400 hover:text-white"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -1678,7 +1867,7 @@ export default function Library({
                       ) : (
                         <div className="flex items-center justify-between gap-1 text-xs">
                           <div className="flex min-w-0 items-center gap-1">
-                            <span className="truncate font-medium text-zinc-300">
+                            <span className="truncate font-semibold text-zinc-200">
                               {lastRead > 0 ? `Ch. ${lastRead}` : 'Pas commencé'}
                               {latest > 0 ? ` / ${latest}` : ''}
                             </span>
@@ -1687,29 +1876,29 @@ export default function Library({
                               onClick={() => startEditingChapter(item)}
                               title="Modifier manuellement le chapitre lu"
                               aria-label={`Modifier le chapitre lu pour ${item.title}`}
-                              className="shrink-0 rounded p-0.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-indigo-300"
+                              className="shrink-0 rounded-full p-0.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-indigo-300"
                             >
                               <Pencil className="h-3 w-3" />
                             </button>
                           </div>
 
                           {isMidChapter ? (
-                            <span className="shrink-0 text-indigo-400">
+                            <span className="shrink-0 text-[11px] font-medium text-indigo-400">
                               {item.last_read_page > 1 ? `P.${item.last_read_page} · ` : ''}
                               {Math.round(item.last_scroll_percent)}%
                             </span>
                           ) : latest > 0 && lastRead >= latest ? (
-                            <span className="inline-flex shrink-0 items-center gap-0.5 text-emerald-400">
+                            <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-emerald-400">
                               <CheckCircle2 className="h-3 w-3" />
                               À jour
                             </span>
                           ) : (
-                            <span className="shrink-0 text-zinc-500">{progressPct}%</span>
+                            <span className="shrink-0 text-[11px] text-zinc-500">{progressPct}%</span>
                           )}
                         </div>
                       )}
 
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800/90">
                         <div
                           className={`h-full rounded-full transition-all ${
                             unreadCount > 0 ? 'bg-indigo-500' : 'bg-emerald-500'
@@ -1721,15 +1910,15 @@ export default function Library({
                   </div>
                 </div>
 
-                {/* Partie basse : 2 lignes bien cadrées */}
-                <div className="flex flex-col gap-2 border-t border-zinc-800/70 pt-2.5">
+                {/* Actions principales + gestion discrète */}
+                <div className="flex flex-col gap-2.5 border-t border-zinc-800/50 pt-3">
                   <div className="flex items-center gap-2">
                     {isExternal ? (
                       <a
                         href={item.last_read_chapter_url || item.manga_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+                        className="cinema-glow-btn inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
                       >
                         <ExternalLink className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">
@@ -1740,7 +1929,7 @@ export default function Library({
                       <button
                         type="button"
                         onClick={() => onOpenReader(item, resumeMode)}
-                        className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+                        className="cinema-glow-btn inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
                       >
                         <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
                         <span className="truncate">{actionLabel}</span>
@@ -1752,7 +1941,7 @@ export default function Library({
                       onClick={() => onOpenDetail(item)}
                       title={isExternal ? 'Voir la fiche ou changer de source' : 'Voir la liste des chapitres et leurs dates'}
                       aria-label={isExternal ? 'Voir la fiche ou changer de source' : 'Voir la liste des chapitres et leurs dates'}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-700/80 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-zinc-600 hover:text-white"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-zinc-700/70 bg-zinc-900/70 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-white"
                     >
                       <ListOrdered className="h-3.5 w-3.5" />
                       <span>{isExternal ? 'Fiche' : 'Chapitres'}</span>
@@ -1764,10 +1953,10 @@ export default function Library({
                       aria-label={`Statut de ${item.title}`}
                       value={item.status}
                       onChange={(e) => onStatusChange(item.id, e.target.value)}
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-300 focus:border-indigo-500 focus:outline-none"
+                      className="rounded-full border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-1 text-[11px] font-medium text-zinc-400 transition hover:text-zinc-200 focus:border-indigo-500 focus:outline-none"
                     >
                       {Object.entries(STATUS_LABELS).map(([val, label]) => (
-                        <option key={val} value={val}>
+                        <option key={val} value={val} className="bg-zinc-900 text-zinc-200">
                           {label}
                         </option>
                       ))}
@@ -1781,7 +1970,7 @@ export default function Library({
                           onDelete(item.id);
                         }}
                         onBlur={() => setConfirmDeleteId(null)}
-                        className="rounded-lg bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-500"
+                        className="rounded-full bg-red-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-red-500"
                       >
                         Confirmer
                       </button>
@@ -1791,7 +1980,7 @@ export default function Library({
                         onClick={() => setConfirmDeleteId(item.id)}
                         title="Retirer de la bibliothèque"
                         aria-label={`Retirer ${item.title}`}
-                        className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-800 hover:text-red-400"
+                        className="rounded-full p-1.5 text-zinc-500 transition hover:bg-red-500/15 hover:text-red-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>

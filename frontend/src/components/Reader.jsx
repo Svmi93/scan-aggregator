@@ -331,6 +331,10 @@ export default function Reader({
   const objectUrlsRef = useRef([]);
   const loggedHistoryRef = useRef(new Set());
   const finishedOfflineUrlsRef = useRef(new Set());
+  const mangaRef = useRef(manga);
+  mangaRef.current = manga;
+  const onProgressUpdatedRef = useRef(onProgressUpdated);
+  onProgressUpdatedRef.current = onProgressUpdated;
   const progressRef = useRef({
     chapterNumber: Number(manga.last_read_chapter) || 0,
     chapterUrl: manga.last_read_chapter_url || null,
@@ -374,7 +378,8 @@ export default function Reader({
 
   const persistProgress = useCallback(
     async ({ chapterNumber, chapterUrl, page, scrollPct, useBeacon = false }) => {
-      if (!manga?.id || !chapterNumber) return;
+      const currentManga = mangaRef.current;
+      if (!currentManga?.id || !chapterNumber) return;
 
       const roundedPct = Math.round(scrollPct * 10) / 10;
       const saveKey = `${chapterNumber}|${page}|${Math.round(roundedPct)}`;
@@ -389,25 +394,25 @@ export default function Reader({
 
       if (useBeacon) {
         lastSavedKeyRef.current = saveKey;
-        api.sendProgressBeacon(manga.id, payload);
+        api.sendProgressBeacon(currentManga.id, payload);
         return;
       }
 
       try {
         setSaveState('saving');
-        const updated = await api.updateProgress(manga.id, payload);
+        const updated = await api.updateProgress(currentManga.id, payload);
         lastSavedKeyRef.current = saveKey;
         setSaveState('saved');
-        onProgressUpdated?.(updated);
+        onProgressUpdatedRef.current?.(updated);
       } catch {
         // Hors-ligne : met la progression en file d'attente locale + met à jour la bibliothèque locale
-        queueOfflineProgress(manga.id, payload);
+        queueOfflineProgress(currentManga.id, payload);
         lastSavedKeyRef.current = saveKey;
         setSaveState('saved');
-        onProgressUpdated?.({ ...manga, ...payload });
+        onProgressUpdatedRef.current?.({ ...currentManga, ...payload });
       }
     },
-    [manga, onProgressUpdated]
+    []
   );
 
   // 1. Chargement de la liste des chapitres
@@ -415,6 +420,7 @@ export default function Reader({
     let cancelled = false;
 
     async function loadChapters() {
+      const currentManga = mangaRef.current;
       setLoadingChapters(true);
       setError(null);
       try {
@@ -435,19 +441,19 @@ export default function Reader({
           list[list.length - 1]?.date ||
           [...list].reverse().find((c) => c.date)?.date ||
           null;
-        const needsChapterUpdate = maxCh > (Number(manga.latest_available_chapter) || 0);
-        const needsDateUpdate = Boolean(latestDate && latestDate !== manga.latest_chapter_date);
-        if (manga.id && (needsChapterUpdate || needsDateUpdate)) {
+        const needsChapterUpdate = maxCh > (Number(currentManga.latest_available_chapter) || 0);
+        const needsDateUpdate = Boolean(latestDate && latestDate !== currentManga.latest_chapter_date);
+        if (currentManga.id && (needsChapterUpdate || needsDateUpdate)) {
           api
-            .updateLibraryItem(manga.id, {
+            .updateLibraryItem(currentManga.id, {
               latest_available_chapter: needsChapterUpdate ? maxCh : undefined,
               latest_chapter_date: needsDateUpdate ? latestDate : undefined,
             })
-            .then((u) => onProgressUpdated?.(u))
+            .then((u) => onProgressUpdatedRef.current?.(u))
             .catch(() => {});
         }
 
-        const lastNum = Number(manga.last_read_chapter) || 0;
+        const lastNum = Number(currentManga.last_read_chapter) || 0;
         let idx = 0;
 
         if (initialChapterUrl) {
@@ -457,8 +463,8 @@ export default function Reader({
           const nextIdx = list.findIndex((c) => c.number > lastNum);
           idx = nextIdx !== -1 ? nextIdx : list.length - 1;
         } else if (lastNum > 0) {
-          const exactUrlIdx = manga.last_read_chapter_url
-            ? list.findIndex((c) => c.url === manga.last_read_chapter_url)
+          const exactUrlIdx = currentManga.last_read_chapter_url
+            ? list.findIndex((c) => c.url === currentManga.last_read_chapter_url)
             : -1;
           const exactNumIdx = list.findIndex((c) => c.number === lastNum);
           idx = exactUrlIdx !== -1 ? exactUrlIdx : exactNumIdx !== -1 ? exactNumIdx : 0;
@@ -478,13 +484,13 @@ export default function Reader({
               const clickedIdx = list.findIndex((c) => c.url === initialChapterUrl);
               idx = clickedIdx !== -1 ? clickedIdx : 0;
             } else {
-              const lastNum = Number(manga.last_read_chapter) || 0;
+              const lastNum = Number(currentManga.last_read_chapter) || 0;
               const matchIdx = list.findIndex((c) => c.number >= lastNum);
               idx = matchIdx !== -1 ? matchIdx : 0;
             }
             setActiveIndex(idx);
           } else {
-            const fallbackUrl = initialChapterUrl || manga.last_read_chapter_url;
+            const fallbackUrl = initialChapterUrl || currentManga.last_read_chapter_url;
             const offlineRec = fallbackUrl ? await getOfflineChapter(fallbackUrl) : null;
             if (!cancelled && offlineRec) {
               setChapters([
@@ -513,13 +519,8 @@ export default function Reader({
     manga.id,
     manga.preferred_source,
     manga.manga_url,
-    manga.last_read_chapter,
-    manga.last_read_chapter_url,
-    manga.latest_available_chapter,
-    manga.latest_chapter_date,
     initialMode,
     initialChapterUrl,
-    onProgressUpdated,
   ]);
 
   // 2. Chargement des planches du chapitre actif
@@ -595,14 +596,15 @@ export default function Reader({
         });
 
         // Enregistre dans l'historique de lecture (1 fois par chapitre ouvert)
-        if (manga?.id && !loggedHistoryRef.current.has(activeChapter.url)) {
+        const currentManga = mangaRef.current;
+        if (currentManga?.id && !loggedHistoryRef.current.has(activeChapter.url)) {
           loggedHistoryRef.current.add(activeChapter.url);
           api
             .addHistory({
-              library_id: manga.id,
-              manga_title: manga.title,
-              cover_url: manga.cover_url || null,
-              preferred_source: manga.preferred_source,
+              library_id: currentManga.id,
+              manga_title: currentManga.title,
+              cover_url: currentManga.cover_url || null,
+              preferred_source: currentManga.preferred_source,
               chapter_number: activeChapter.number,
               chapter_title: activeChapter.title || null,
               chapter_url: activeChapter.url,
@@ -626,7 +628,7 @@ export default function Reader({
       }
       objectUrlsRef.current = [];
     };
-  }, [activeChapter, manga.id, manga.title, manga.cover_url, manga.preferred_source, persistProgress]);
+  }, [activeChapter?.url, activeChapter?.number, manga.preferred_source, persistProgress]);
 
   // 3. Reprise exacte de la position (page/scroll) en mode Webtoon (et toast en mode Page)
   useEffect(() => {
@@ -891,7 +893,7 @@ export default function Reader({
       document.removeEventListener('visibilitychange', onVisibilityChange);
       flushBeacon();
     };
-  }, [activeChapter, persistProgress]);
+  }, [activeChapter?.url, persistProgress]);
 
   const goToChapterIndex = useCallback(
     (newIdx) => {
