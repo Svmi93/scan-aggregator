@@ -53,6 +53,7 @@ const SOURCE_REFERERS = {
   MangasKaï: 'https://mangaskai.com/',
   SushiScan: 'https://sushiscan.net/',
   'MangaDex (VF)': 'https://mangadex.org/',
+  'Comics Tracker': 'https://comics-tracker.net/',
 };
 
 function formatRelativeDate(isoString) {
@@ -149,6 +150,7 @@ export default function Library({
   const [releaseWindowDays, setReleaseWindowDays] = useState(7); // 1 | 7 | 30 | 0 (toutes)
   const [releaseUnreadOnly, setReleaseUnreadOnly] = useState(false);
   const [pubFilter, setPubFilter] = useState('ALL');
+  const [mediaFilter, setMediaFilter] = useState('ALL'); // ALL | MANGA | WEBTOON | COMICS
   const [selectedTag, setSelectedTag] = useState('');
   const [randomPick, setRandomPick] = useState(null);
   const [sortBy, setSortBy] = useState('recent');
@@ -278,6 +280,16 @@ export default function Library({
     return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'fr'));
   }, [items]);
 
+  const hasComics = useMemo(
+    () =>
+      items.some(
+        (i) =>
+          i.origin_country === 'US' ||
+          String(i.preferred_source || '').toLowerCase() === 'comics tracker'
+      ),
+    [items]
+  );
+
   const visibleItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
@@ -300,6 +312,16 @@ export default function Library({
         return false;
       }
       if (pubFilter !== 'ALL' && item.publication_status !== pubFilter) return false;
+      if (mediaFilter !== 'ALL') {
+        const isComic =
+          item.origin_country === 'US' ||
+          String(item.preferred_source || '').toLowerCase() === 'comics tracker';
+        const isManga = !isComic && item.origin_country === 'JP';
+        const isWebtoon = !isComic && !isManga;
+        if (mediaFilter === 'COMICS' && !isComic) return false;
+        if (mediaFilter === 'MANGA' && !isManga) return false;
+        if (mediaFilter === 'WEBTOON' && !isWebtoon) return false;
+      }
       if (selectedTag) {
         const hasTag =
           Array.isArray(item.tags) &&
@@ -354,7 +376,7 @@ export default function Library({
     });
 
     return sorted;
-  }, [items, filter, releaseWindowDays, releaseUnreadOnly, pubFilter, selectedTag, searchQuery, sortBy]);
+  }, [items, filter, releaseWindowDays, releaseUnreadOnly, pubFilter, mediaFilter, selectedTag, searchQuery, sortBy]);
 
   // Groupement chronologique pour la vue "Fil des sorties"
   const releaseFeedGroups = useMemo(() => {
@@ -1326,6 +1348,33 @@ export default function Library({
         </div>
       )}
 
+      {/* Filtre rapide de type (Mangas / Webtoons / Comics) dès qu'un comic est suivi */}
+      {hasComics && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { key: 'ALL', label: 'Tous formats' },
+            { key: 'MANGA', label: 'Mangas' },
+            { key: 'WEBTOON', label: 'Webtoons / Manhwas' },
+            { key: 'COMICS', label: 'Comics' },
+          ].map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setMediaFilter(opt.key)}
+              className={`rounded-full border px-3 py-0.5 text-xs font-medium transition ${
+                mediaFilter === opt.key
+                  ? opt.key === 'COMICS'
+                    ? 'border-rose-500/60 bg-rose-500/20 text-rose-200'
+                    : 'border-indigo-500/60 bg-indigo-500/20 text-indigo-200'
+                  : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Filtre par collections / tags perso */}
       {allTags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1413,6 +1462,7 @@ export default function Library({
               onClick={() => {
                 setFilter('ALL');
                 setPubFilter('ALL');
+                setMediaFilter('ALL');
                 setSelectedTag('');
                 setSearchQuery('');
               }}
@@ -1662,8 +1712,8 @@ export default function Library({
                     {item.title}
                   </button>
 
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-                    <span className="truncate">
+                  <div className="mt-1 flex items-center justify-between gap-1.5 text-[11px] text-zinc-400">
+                    <span className="min-w-0 truncate">
                       <span className="font-medium text-zinc-300">
                         {meta.lastRead > 0 ? `Ch. ${meta.lastRead}` : 'À lire'}
                         {meta.latest > 0 ? ` / ${meta.latest}` : ''}
@@ -1672,17 +1722,43 @@ export default function Library({
                       <span>{item.preferred_source}</span>
                     </span>
 
-                    {meta.unreadCount > 0 && Number(item.rating) > 0 ? (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-amber-400">
-                        <Star className="h-2.5 w-2.5 fill-current" />
-                        {item.rating}
-                      </span>
-                    ) : meta.latest > 0 && meta.lastRead >= meta.latest ? (
-                      <CheckCircle2
-                        title="À jour"
-                        className="h-3.5 w-3.5 shrink-0 text-emerald-400"
-                      />
-                    ) : null}
+                    <div className="flex shrink-0 items-center gap-1">
+                      {meta.unreadCount > 0 && Number(item.rating) > 0 ? (
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-amber-400">
+                          <Star className="h-2.5 w-2.5 fill-current" />
+                          {item.rating}
+                        </span>
+                      ) : meta.latest > 0 && meta.lastRead >= meta.latest ? (
+                        <CheckCircle2
+                          title="À jour"
+                          className="h-3.5 w-3.5 text-emerald-400"
+                        />
+                      ) : null}
+
+                      {confirmDeleteId === item.id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            onDelete?.(item.id);
+                          }}
+                          onBlur={() => setConfirmDeleteId(null)}
+                          className="rounded-full bg-red-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-red-500"
+                        >
+                          Suppr. ?
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          title={`Retirer ${item.title} de la bibliothèque`}
+                          aria-label={`Retirer ${item.title}`}
+                          className="rounded-full p-1 text-zinc-500 transition hover:bg-red-500/15 hover:text-red-400 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </article>

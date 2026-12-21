@@ -86,7 +86,11 @@ export const api = {
 
   getSources: () => request('/sources'),
 
-  search: (query) => request(`/search?q=${encodeURIComponent(query)}`),
+  search: (query, { media = 'all' } = {}) => {
+    const p = new URLSearchParams({ q: query });
+    if (media && media !== 'all') p.set('media', media);
+    return request(`/search?${p.toString()}`);
+  },
 
   getChapters: (source, mangaUrl, { refresh = false } = {}) =>
     request(
@@ -105,8 +109,9 @@ export const api = {
     return request(`/metadata?${p.toString()}`);
   },
 
-  getDiscover: ({ category = 'trending', genre = '', page = 1 } = {}) => {
+  getDiscover: ({ source = '', category = 'trending', genre = '', page = 1 } = {}) => {
     const p = new URLSearchParams({ category, page: String(page) });
+    if (source && source !== 'ALL') p.set('source', source);
     if (genre) p.set('genre', genre);
     return request(`/discover?${p.toString()}`);
   },

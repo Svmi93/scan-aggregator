@@ -463,6 +463,95 @@ export const animesamaSource = {
 
     return pages;
   },
+
+  async browse({ category = 'catalogue', genre = '', page = 1 } = {}) {
+    const baseUrl = getBaseUrl();
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const GENRE_MAP = {
+      Action: 'Action',
+      Adventure: 'Aventure',
+      Comedy: 'Comédie',
+      Drama: 'Drame',
+      Fantasy: 'Fantastique',
+      Horror: 'Horreur',
+      Mystery: 'Mystère',
+      Psychological: 'Psychologique',
+      Romance: 'Romance',
+      'Sci-Fi': 'Sci-Fi',
+      Supernatural: 'Surnaturel',
+    };
+
+    const params = { 'type[]': 'Scans', page: safePage };
+    if (genre && GENRE_MAP[genre]) {
+      params['genre[]'] = GENRE_MAP[genre];
+    }
+
+    const { data: html } = await httpClient.get(`${baseUrl}/catalogue/`, {
+      params,
+      headers: { Referer: `${baseUrl}/catalogue/` },
+      timeout: 10_000,
+    });
+
+    const $ = cheerio.load(html);
+    const seen = new Set();
+    const items = [];
+
+    $('a[href*="/catalogue/"]').each((_, el) => {
+      const rawHref = $(el).attr('href');
+      if (!rawHref) return;
+
+      const absUrl = rawHref.startsWith('http')
+        ? rewriteUrlToCurrentDomain('Anime-Sama', rawHref)
+        : `${baseUrl}${rawHref.startsWith('/') ? '' : '/'}${rawHref}`;
+      const cleanUrl = absUrl.split('?')[0].split('#')[0].replace(/\/?$/, '/');
+
+      let pathname = '';
+      try {
+        pathname = new URL(cleanUrl).pathname;
+      } catch {
+        return;
+      }
+      if (!/^\/catalogue\/[^/]+\/$/.test(pathname)) return;
+      if (seen.has(cleanUrl)) return;
+
+      const title =
+        $(el).find('.as-carte-titre, h3, h2, h1, .card-title').first().text().trim() ||
+        $(el).find('p').first().text().trim() ||
+        $(el).attr('title')?.trim() ||
+        '';
+      if (!title) return;
+
+      const cover = $(el).find('img').attr('src') || $(el).find('img').attr('data-src') || null;
+      seen.add(cleanUrl);
+      items.push({
+        id: `animesama::${pathname}`,
+        title,
+        url: cleanUrl,
+        sourceName: 'Anime-Sama',
+        referer: baseUrl,
+        cover,
+        bannerImage: null,
+        description: null,
+        countryOfOrigin: null,
+        status: null,
+        averageScore: null,
+        year: null,
+        chapters: null,
+        genres: genre ? [GENRE_MAP[genre] || genre] : [],
+      });
+    });
+
+    const hasNextPage = $(`a[href*="page=${safePage + 1}"]`).length > 0;
+
+    return {
+      source: 'Anime-Sama',
+      category,
+      genre: genre || null,
+      page: safePage,
+      hasNextPage,
+      items,
+    };
+  },
 };
 
 export default animesamaSource;

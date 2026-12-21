@@ -249,31 +249,66 @@ export default function Reader({
   const [chapterQuery, setChapterQuery] = useState('');
   const [resumeToast, setResumeToast] = useState(null);
 
-  // Profil de lecture partagé par catégorie : "manga" (JP) vs "webtoon" (KR/CN/Manhwa/Manhua)
-  const [originCountry, setOriginCountry] = useState(() => manga.origin_country || null);
-  const categoryProfile = originCountry === 'JP' ? 'manga' : 'webtoon';
+  // Profil de lecture partagé par catégorie : "manga" (JP) vs "webtoon" (KR/CN) vs "comics" (US)
+  const isComicsSource = String(manga.preferred_source || '').toLowerCase() === 'comics tracker';
+  const [originCountry, setOriginCountry] = useState(
+    () => manga.origin_country || (isComicsSource ? 'US' : null)
+  );
+  const categoryProfile =
+    originCountry === 'US' || (!originCountry && isComicsSource)
+      ? 'comics'
+      : originCountry === 'JP'
+        ? 'manga'
+        : 'webtoon';
 
   const readCategoryMode = useCallback((cat) => {
-    return readPref(`scan-reader-profile-${cat}-mode`, 'webtoon');
+    const defaultMode = cat === 'comics' ? 'single' : 'webtoon';
+    return readPref(`scan-reader-profile-${cat}-mode`, defaultMode);
   }, []);
 
   const readCategoryRtl = useCallback((cat) => {
-    return readPref(`scan-reader-profile-${cat}-rtl`, 'true') === 'true';
+    const defaultRtl = cat === 'comics' ? 'false' : 'true';
+    return readPref(`scan-reader-profile-${cat}-rtl`, defaultRtl) === 'true';
   }, []);
 
-  const [readingMode, setReadingMode] = useState(() =>
-    readPref(`scan-reader-profile-${manga.origin_country === 'JP' ? 'manga' : 'webtoon'}-mode`, 'webtoon')
-  );
-  const [mangaRtl, setMangaRtl] = useState(
-    () =>
-      readPref(`scan-reader-profile-${manga.origin_country === 'JP' ? 'manga' : 'webtoon'}-rtl`, 'true') ===
+  const [readingMode, setReadingMode] = useState(() => {
+    const initCat =
+      manga.origin_country === 'US' || (!manga.origin_country && isComicsSource)
+        ? 'comics'
+        : manga.origin_country === 'JP'
+          ? 'manga'
+          : 'webtoon';
+    return readPref(
+      `scan-reader-profile-${initCat}-mode`,
+      initCat === 'comics' ? 'single' : 'webtoon'
+    );
+  });
+  const [mangaRtl, setMangaRtl] = useState(() => {
+    const initCat =
+      manga.origin_country === 'US' || (!manga.origin_country && isComicsSource)
+        ? 'comics'
+        : manga.origin_country === 'JP'
+          ? 'manga'
+          : 'webtoon';
+    return (
+      readPref(`scan-reader-profile-${initCat}-rtl`, initCat === 'comics' ? 'false' : 'true') ===
       'true'
-  );
+    );
+  });
 
-  // Auto-détecte Manga (JP) vs Webtoon/Manhwa (KR/CN) via AniList si non encore enregistré en base
+  // Auto-détecte Manga (JP) / Webtoon (KR/CN) / Comics (US) si non encore enregistré en base
   useEffect(() => {
-    setOriginCountry(manga.origin_country || null);
+    setOriginCountry(manga.origin_country || (isComicsSource ? 'US' : null));
     if (manga.origin_country) return;
+    if (isComicsSource) {
+      if (manga.id) {
+        api
+          .updateLibraryItem(manga.id, { origin_country: 'US' })
+          .then((u) => onProgressUpdated?.(u))
+          .catch(() => {});
+      }
+      return;
+    }
 
     let cancelled = false;
     api
@@ -1155,7 +1190,8 @@ export default function Reader({
   }
 
   function handleToggleCategoryProfile() {
-    const nextOrigin = categoryProfile === 'manga' ? 'KR' : 'JP';
+    const nextOrigin =
+      categoryProfile === 'manga' ? 'KR' : categoryProfile === 'webtoon' ? 'US' : 'JP';
     setOriginCountry(nextOrigin);
     if (manga?.id) {
       api
@@ -1401,19 +1437,31 @@ export default function Reader({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
-                    Mode ({categoryProfile === 'manga' ? 'tous les Mangas' : 'Webtoons / Manhwas'})
+                    Mode (
+                    {categoryProfile === 'comics'
+                      ? 'tous les Comics'
+                      : categoryProfile === 'manga'
+                        ? 'tous les Mangas'
+                        : 'Webtoons / Manhwas'}
+                    )
                   </span>
                   <button
                     type="button"
                     onClick={handleToggleCategoryProfile}
-                    title="Basculer cette œuvre entre la catégorie Manga et Webtoon/Manhwa"
+                    title="Basculer cette œuvre entre Manga, Webtoon/Manhwa et Comics"
                     className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
-                      categoryProfile === 'manga'
-                        ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
-                        : 'bg-violet-500/20 text-violet-300 hover:bg-violet-500/30'
+                      categoryProfile === 'comics'
+                        ? 'bg-rose-500/20 text-rose-300 hover:bg-rose-500/30'
+                        : categoryProfile === 'manga'
+                          ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                          : 'bg-violet-500/20 text-violet-300 hover:bg-violet-500/30'
                     }`}
                   >
-                    {categoryProfile === 'manga' ? 'Manga ⇄' : 'Webtoon ⇄'}
+                    {categoryProfile === 'comics'
+                      ? 'Comics ⇄'
+                      : categoryProfile === 'manga'
+                        ? 'Manga ⇄'
+                        : 'Webtoon ⇄'}
                   </button>
                 </div>
                 <div className="flex gap-1">

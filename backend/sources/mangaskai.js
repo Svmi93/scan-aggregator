@@ -276,6 +276,72 @@ export const mangaskaiSource = {
 
     return pages;
   },
+
+  async browse({ category = 'latest', page = 1 } = {}) {
+    const baseUrl = getBaseUrl();
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const { data: html } = await httpClient.get(`${baseUrl}/catalogue/`, {
+      params: { page: safePage },
+      headers: { Referer: `${baseUrl}/catalogue/` },
+      timeout: 10_000,
+    });
+
+    const $ = cheerio.load(html);
+    const byUrl = new Map();
+
+    $('a[href^="/manga/"]').each((_, el) => {
+      const href = $(el).attr('href');
+      if (!href || !/^\/manga\/[^/]+\/$/.test(href)) return;
+
+      const absUrl = toAbsoluteUrl(href);
+      if (!byUrl.has(absUrl)) {
+        byUrl.set(absUrl, { title: '', url: absUrl, cover: null, rating: null });
+      }
+      const entry = byUrl.get(absUrl);
+
+      const img = $(el).find('img').attr('src') || $(el).find('img').attr('data-src');
+      if (img && !entry.cover) {
+        entry.cover = toAbsoluteUrl(img);
+      }
+
+      const text = $(el).text().trim().replace(/\s+/g, ' ');
+      if (/^\d+[,.]\d+$/.test(text)) {
+        const score = Number.parseFloat(text.replace(',', '.'));
+        if (Number.isFinite(score) && score > 0 && score <= 5) {
+          entry.rating = Math.round(score * 20);
+        }
+      } else if (text && text.length > entry.title.length) {
+        entry.title = text;
+      }
+    });
+
+    const items = Array.from(byUrl.values())
+      .filter((entry) => entry.title)
+      .map((entry) => ({
+        id: `mangaskai::${entry.url}`,
+        title: entry.title,
+        url: entry.url,
+        sourceName: 'MangasKaï',
+        referer: baseUrl,
+        cover: entry.cover,
+        bannerImage: null,
+        description: null,
+        countryOfOrigin: null,
+        status: null,
+        averageScore: entry.rating,
+        year: null,
+        chapters: null,
+        genres: [],
+      }));
+
+    return {
+      source: 'MangasKaï',
+      category,
+      page: safePage,
+      hasNextPage: items.length >= 24,
+      items,
+    };
+  },
 };
 
 export default mangaskaiSource;

@@ -341,10 +341,12 @@ export default function App() {
     async (mangaLike, defaultStatus = 'READING') => {
       if (mangaLike?.id) return mangaLike;
       try {
-        const saved = await api.addToLibrary({
+        const preferredSource = mangaLike.preferred_source || mangaLike.sourceName;
+        const isComics = String(preferredSource || '').toLowerCase() === 'comics tracker';
+        let saved = await api.addToLibrary({
           title: mangaLike.title,
           cover_url: mangaLike.cover_url || mangaLike.cover || null,
-          preferred_source: mangaLike.preferred_source || mangaLike.sourceName,
+          preferred_source: preferredSource,
           manga_url: mangaLike.manga_url || mangaLike.url,
           latest_available_chapter:
             mangaLike.latest_available_chapter ||
@@ -353,6 +355,9 @@ export default function App() {
             0,
           status: defaultStatus,
         });
+        if (isComics && saved?.id && !saved.origin_country) {
+          saved = await api.updateLibraryItem(saved.id, { origin_country: 'US' }).catch(() => saved);
+        }
         upsertLocalLibraryItem(saved);
         return saved;
       } catch {
@@ -491,6 +496,30 @@ export default function App() {
           last_scroll_percent: 0,
           latest_available_chapter:
             sourceItem.latestChapterNumber || sourceItem.latestTomeNumber || 0,
+          status: 'PLAN_TO_READ',
+        }
+      );
+      setView('detail');
+    },
+    [libraryItems]
+  );
+
+  const handleOpenDetailFromDiscover = useCallback(
+    (sourceItem) => {
+      const existing = libraryItems.find((i) => i.manga_url === sourceItem.url);
+      setDetailOrigin('discover');
+      setDetailManga(
+        existing || {
+          id: null,
+          title: sourceItem.title,
+          cover_url: sourceItem.cover || null,
+          preferred_source: sourceItem.sourceName,
+          manga_url: sourceItem.url,
+          last_read_chapter: 0,
+          last_read_chapter_url: null,
+          last_read_page: 0,
+          last_scroll_percent: 0,
+          latest_available_chapter: Number(sourceItem.chapters) || 0,
           status: 'PLAN_TO_READ',
         }
       );
@@ -678,7 +707,18 @@ export default function App() {
   const handleDelete = useCallback(async (id) => {
     try {
       await api.deleteLibraryItem(id);
-      setLibraryItems((prev) => prev.filter((i) => i.id !== id));
+      setLibraryItems((prev) => {
+        const next = prev.filter((i) => i.id !== id);
+        saveLibrarySnapshot(next);
+        return next;
+      });
+      setDetailManga((prev) => {
+        if (prev?.id === id) {
+          setView('library');
+          return null;
+        }
+        return prev;
+      });
     } catch (err) {
       setBannerError(err.message || 'Impossible de supprimer cette œuvre.');
     }
@@ -711,8 +751,8 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
-      <header className="sticky top-0 z-20 border-b border-zinc-800/80 bg-zinc-950/90 backdrop-blur">
+    <div className="cinema-backdrop min-h-screen bg-zinc-950 text-zinc-100">
+      <header className="sticky top-0 z-20 border-b border-white/[0.06] bg-zinc-950/75 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2.5 sm:px-4 sm:py-3">
           <button
             type="button"
@@ -720,10 +760,10 @@ export default function App() {
             aria-label="Accueil Scan Aggregator"
             className="flex shrink-0 items-center gap-2 text-left"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-400">
+            <span className="cinema-glow-btn flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-indigo-700 text-white">
               <BookMarked className="h-4 w-4" />
             </span>
-            <span className="truncate text-sm font-bold tracking-tight text-zinc-100 sm:text-base">
+            <span className="font-display truncate text-sm font-extrabold tracking-tight text-zinc-100 sm:text-base">
               <span className="md:hidden">Scans</span>
               <span className="hidden md:inline">Scan Aggregator</span>
             </span>
@@ -733,15 +773,15 @@ export default function App() {
             aria-label="Navigation principale"
             className="flex min-w-0 items-center gap-1 text-xs sm:gap-1.5 sm:text-sm"
           >
-            {/* Onglets principaux (desktop / tablette >= sm) */}
-            <div className="hidden items-center gap-1 sm:flex">
+            {/* Onglets principaux en pilule verre dépoli (desktop / tablette >= sm) */}
+            <div className="hidden items-center gap-1 rounded-full border border-white/[0.07] bg-zinc-900/70 p-1 backdrop-blur sm:flex">
               <button
                 type="button"
                 onClick={() => setView('library')}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 font-semibold transition ${
                   view === 'library' || (view === 'detail' && detailOrigin === 'library')
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                    ? 'cinema-glow-btn bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100'
                 }`}
               >
                 <LibraryIcon className="h-4 w-4 shrink-0" />
@@ -756,10 +796,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setView('discover')}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 font-semibold transition ${
                   view === 'discover'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                    ? 'cinema-glow-btn bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100'
                 }`}
               >
                 <Compass className="h-4 w-4 shrink-0" />
@@ -769,10 +809,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setView('search')}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 font-semibold transition ${
                   view === 'search' || (view === 'detail' && detailOrigin === 'search')
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
+                    ? 'cinema-glow-btn bg-indigo-600 text-white'
+                    : 'text-zinc-400 hover:bg-zinc-800/80 hover:text-zinc-100'
                 }`}
               >
                 <Search className="h-4 w-4 shrink-0" />
@@ -946,7 +986,9 @@ export default function App() {
         {view === 'discover' && (
           <Discover
             libraryItems={libraryItems}
+            sourceDomains={sourceDomains}
             onCompareTitle={handleCompareFromDiscover}
+            onOpenSourceDetail={handleOpenDetailFromDiscover}
           />
         )}
 
@@ -980,14 +1022,15 @@ export default function App() {
             onCompareTitle={handleCompareFromDiscover}
             onOfflineChanged={refreshOfflineCount}
             onMangaUpdated={upsertLocalLibraryItem}
+            onDelete={handleDelete}
           />
         )}
       </main>
 
-      {/* Barre de navigation mobile en bas (façon appli native) */}
+      {/* Barre de navigation mobile en bas en verre dépoli (façon appli native) */}
       <nav
         aria-label="Navigation mobile"
-        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-zinc-800/90 bg-zinc-950/95 px-2 pb-[calc(0.45rem+env(safe-area-inset-bottom))] pt-1.5 backdrop-blur sm:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-white/[0.08] bg-zinc-950/85 px-2 pb-[calc(0.45rem+env(safe-area-inset-bottom))] pt-1.5 backdrop-blur-xl sm:hidden"
       >
         <button
           type="button"

@@ -197,6 +197,90 @@ export const aniverseSource = {
       return urls;
     }
   },
+
+  async browse({ category = 'popular', page = 1 } = {}) {
+    const baseUrl = getBaseUrl();
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const { data } = await httpClient.get(`${baseUrl}/api/anime/search`, {
+      params: { media: 'manga', page: safePage },
+      headers: { Referer: `${baseUrl}/manga` },
+      timeout: 10_000,
+    });
+
+    const rawList = Array.isArray(data?.data) ? data.data : [];
+    const pageSize = Number(data?.pageSize) || 28;
+    const total = Number(data?.total) || 0;
+
+    const mapOrigin = (t) => {
+      const low = String(t || '').toLowerCase();
+      if (low.includes('manhwa')) return 'KR';
+      if (low.includes('manhua')) return 'CN';
+      if (low.includes('manga')) return 'JP';
+      return null;
+    };
+
+    const mapStatus = (s) => {
+      const low = String(s || '').toLowerCase();
+      if (low.includes('finish') || low.includes('complet')) return 'FINISHED';
+      if (low.includes('hiatus') || low.includes('pause')) return 'HIATUS';
+      if (low.includes('releas') || low.includes('ongo')) return 'RELEASING';
+      return null;
+    };
+
+    const stripHtml = (html) =>
+      String(html || '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+    let items = rawList
+      .filter((item) => item?.slug && (item.title || item.titleEnglish || item.titleRomaji))
+      .map((item) => {
+        const title = String(item.title || item.titleEnglish || item.titleRomaji).trim();
+        const url = `${baseUrl}/manga/${item.slug}`;
+        const rawRating = Number(item.rating);
+        const averageScore =
+          Number.isFinite(rawRating) && rawRating > 0
+            ? rawRating <= 10
+              ? Math.round(rawRating * 10)
+              : Math.round(rawRating)
+            : null;
+        return {
+          id: `aniverse::${item.slug}`,
+          title,
+          romajiTitle: item.titleRomaji || null,
+          url,
+          sourceName: 'Aniverse',
+          referer: baseUrl,
+          cover: item.image || null,
+          bannerImage: item.coverImage || null,
+          description: stripHtml(item.description) || null,
+          countryOfOrigin: mapOrigin(item.type),
+          status: mapStatus(item.status),
+          averageScore,
+          year: item.year || null,
+          chapters: null,
+          genres: [],
+        };
+      });
+
+    if (category === 'popular_manga') {
+      items = items.filter((i) => !i.countryOfOrigin || i.countryOfOrigin === 'JP');
+    } else if (category === 'popular_manhwa') {
+      items = items.filter((i) => i.countryOfOrigin === 'KR' || i.countryOfOrigin === 'CN');
+    } else if (category === 'finished') {
+      items = items.filter((i) => i.status === 'FINISHED');
+    }
+
+    return {
+      source: 'Aniverse',
+      category,
+      page: safePage,
+      hasNextPage: total > 0 ? safePage * pageSize < total : rawList.length >= pageSize,
+      items,
+    };
+  },
 };
 
 export default aniverseSource;

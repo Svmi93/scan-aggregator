@@ -25,6 +25,7 @@ export default function SearchBar({
   onReadFromSearch,
 }) {
   const [query, setQuery] = useState(lastSearch?.query || '');
+  const [mediaFilter, setMediaFilter] = useState(lastSearch?.media || 'all');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [addingUrl, setAddingUrl] = useState(null);
@@ -33,7 +34,7 @@ export default function SearchBar({
   const trackedByUrl = new Map(libraryItems.map((item) => [item.manga_url, item]));
 
   const runSearch = useCallback(
-    async (rawQuery) => {
+    async (rawQuery, targetMedia = mediaFilter) => {
       const trimmed = String(rawQuery || '').trim();
       if (trimmed.length < 2) {
         setError('Saisissez au moins 2 caractères pour lancer la comparaison.');
@@ -43,7 +44,7 @@ export default function SearchBar({
       setError(null);
       setLoading(true);
       try {
-        const data = await api.search(trimmed);
+        const data = await api.search(trimmed, { media: targetMedia });
         onSearchComplete(data);
       } catch (err) {
         setError(err.message || 'Impossible d’effectuer la recherche.');
@@ -51,7 +52,7 @@ export default function SearchBar({
         setLoading(false);
       }
     },
-    [onSearchComplete]
+    [mediaFilter, onSearchComplete]
   );
 
   useEffect(() => {
@@ -59,12 +60,19 @@ export default function SearchBar({
     if (lastExternalNonceRef.current === externalSearch.nonce) return;
     lastExternalNonceRef.current = externalSearch.nonce;
     setQuery(externalSearch.query);
-    runSearch(externalSearch.query);
-  }, [externalSearch, runSearch]);
+    runSearch(externalSearch.query, mediaFilter);
+  }, [externalSearch, mediaFilter, runSearch]);
 
   async function handleSubmit(e) {
     e.preventDefault();
-    runSearch(query);
+    runSearch(query, mediaFilter);
+  }
+
+  function handleSelectMedia(nextMedia) {
+    setMediaFilter(nextMedia);
+    if (query.trim().length >= 2) {
+      runSearch(query, nextMedia);
+    }
   }
 
   async function handleAdd(sourceItem) {
@@ -86,8 +94,32 @@ export default function SearchBar({
           Recherche & Comparateur de sources
         </h2>
         <p className="mt-0.5 text-sm text-zinc-400">
-          Interroge Aniverse, Anime-Sama, MangasKaï, SushiScan et MangaDex (VF) en parallèle et recommande la source la plus complète.
+          Interroge Aniverse, Anime-Sama, MangasKaï, SushiScan, MangaDex (VF) et Comics Tracker en parallèle.
         </p>
+      </div>
+
+      {/* Filtre média rapide : Tout / Mangas & Webtoons / Comics */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {[
+          { key: 'all', label: 'Tout (Mangas + Comics)' },
+          { key: 'manga', label: 'Mangas & Webtoons' },
+          { key: 'comics', label: 'Comics (VF)' },
+        ].map((opt) => (
+          <button
+            key={opt.key}
+            type="button"
+            onClick={() => handleSelectMedia(opt.key)}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+              mediaFilter === opt.key
+                ? opt.key === 'comics'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'bg-indigo-600 text-white shadow-sm'
+                : 'border border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
       </div>
 
       {/* Barre de recherche */}
@@ -101,8 +133,12 @@ export default function SearchBar({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ex : Solo Leveling, One Piece, Blue Lock, Chainsaw Man..."
-            aria-label="Rechercher un manga ou webtoon"
+            placeholder={
+              mediaFilter === 'comics'
+                ? 'Ex : Absolute Batman, Invincible, Spider-Man, Green Lantern...'
+                : 'Ex : Solo Leveling, One Piece, Absolute Batman, Invincible...'
+            }
+            aria-label="Rechercher un manga, webtoon ou comic"
             className="w-full rounded-xl border border-zinc-800 bg-zinc-900/90 py-2.5 pl-10 pr-10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           />
           {query && (

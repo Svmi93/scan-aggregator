@@ -3,6 +3,7 @@ import animesamaSource from './animesama.js';
 import mangaskaiSource from './mangaskai.js';
 import sushiscanSource from './sushiscan.js';
 import mangadexSource from './mangadex.js';
+import comicsTrackerSource from './comicstracker.js';
 import { searchCache, chaptersCache, pagesCache } from '../utils/cache.js';
 import { formatCoverageLabel } from '../utils/chapters.js';
 
@@ -12,6 +13,7 @@ export const sources = [
   mangaskaiSource,
   sushiscanSource,
   mangadexSource,
+  comicsTrackerSource,
 ];
 
 const SOURCE_TIMEOUT_MS = 15_000;
@@ -20,6 +22,7 @@ export function listSources() {
   return sources.map((s) => ({
     name: s.name,
     baseUrl: s.baseUrl,
+    mediaType: s.mediaType || 'manga',
   }));
 }
 
@@ -55,20 +58,31 @@ function withTimeout(promise, ms, label) {
  * Recherche comparative en parallèle sur toutes les sources actives.
  * Regroupe les œuvres similaires et met en avant la source avec le plus de chapitres.
  */
-export async function searchAllSources(query) {
+export async function searchAllSources(query, { media = 'all' } = {}) {
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) {
-    return { query: '', results: [], sourceStatus: [] };
+    return { query: '', media, results: [], sourceStatus: [] };
   }
 
-  const cacheKey = normalizeTitle(cleanQuery);
+  const normalizedMedia = ['manga', 'comics'].includes(String(media).toLowerCase())
+    ? String(media).toLowerCase()
+    : 'all';
+
+  const activeSources = sources.filter((s) => {
+    const type = s.mediaType || 'manga';
+    if (normalizedMedia === 'comics') return type === 'comics';
+    if (normalizedMedia === 'manga') return type !== 'comics';
+    return true;
+  });
+
+  const cacheKey = `${normalizedMedia}::${normalizeTitle(cleanQuery)}`;
   const cached = searchCache.get(cacheKey);
   if (cached) {
     return { ...cached, cached: true };
   }
 
   const settled = await Promise.allSettled(
-    sources.map(async (source) => {
+    activeSources.map(async (source) => {
       const startedAt = Date.now();
       const items = await withTimeout(source.search(cleanQuery), SOURCE_TIMEOUT_MS, source.name);
       return {
@@ -83,7 +97,7 @@ export async function searchAllSources(query) {
   const flatItems = [];
 
   settled.forEach((outcome, index) => {
-    const source = sources[index];
+    const source = activeSources[index];
     if (outcome.status === 'fulfilled') {
       sourceStatus.push({
         source: source.name,
@@ -275,4 +289,35 @@ export async function getPagesFromSource(sourceName, chapterUrl, { bypassCache =
     pagesCache.set(key, cleanPages);
   }
   return cleanPages;
+}
+
+export async function browseSourceCatalog(
+  sourceName,
+  { category = 'popular', genre = '', page = 1 } = {}
+) {
+  const source = getSourceByName(sourceName);
+  if (!source) {
+    throw new Error(`Source inconnue : ${sourceName}`);
+  }
+  if (typeof source.browse !== 'function') {
+    throw new Error(`La source ${source.name} ne supporte pas le mode Découvrir.`);
+  }
+
+  const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+  const cacheKey = `browse::${source.name.toLowerCase()}::${category}::${genre}::${safePage}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached) {
+    return { ...cached, cached: true };
+  }
+
+  const result = await withTimeout(
+    source.browse({ category, genre, page: safePage }),
+    SOURCE_TIMEOUT_MS,
+    source.name
+  );
+
+  if (result?.items?.length > 0) {
+    searchCache.set(cacheKey, result);
+  }
+  return { ...result, cached: false };
 }

@@ -74,6 +74,7 @@ const SOURCE_REFERERS = {
   MangasKaï: 'https://mangaskai.com/',
   SushiScan: 'https://sushiscan.net/',
   'MangaDex (VF)': 'https://mangadex.org/',
+  'Comics Tracker': 'https://comics-tracker.net/',
 };
 
 function formatChapterDate(isoString) {
@@ -153,6 +154,7 @@ export default function MangaDetail({
   onCompareTitle,
   onOfflineChanged,
   onMangaUpdated,
+  onDelete,
 }) {
   const [chapters, setChapters] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -161,6 +163,8 @@ export default function MangaDetail({
   const [sortDesc, setSortDesc] = useState(true);
   const [filterText, setFilterText] = useState('');
   const [adding, setAdding] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [manualInput, setManualInput] = useState(String(Number(manga.last_read_chapter) || 0));
   const [savingChapter, setSavingChapter] = useState(false);
   const [savedNotice, setSavedNotice] = useState(null);
@@ -781,20 +785,20 @@ export default function MangaDetail({
         </button>
       </div>
 
-      {/* Carte d'en-tête enrichie avec bannière panoramique + couleur d'ambiance dynamique */}
+      {/* Carte d'en-tête enrichie avec bannière panoramique cinéma + couleur d'ambiance dynamique */}
       <section
-        className="relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/60 transition-colors duration-500"
+        className="cinema-card relative overflow-hidden rounded-3xl transition-colors duration-500"
         style={
           ambientColor
             ? {
                 borderColor: `rgba(${ambientColor.rgb}, 0.38)`,
-                boxShadow: `0 18px 50px -24px rgba(${ambientColor.rgb}, 0.45)`,
+                boxShadow: `0 24px 65px -24px rgba(${ambientColor.rgb}, 0.45)`,
               }
             : undefined
         }
       >
         {/* Bannière AniList ou fond flouté de la couverture */}
-        <div className="keep-dark relative h-32 w-full overflow-hidden bg-zinc-950 sm:h-44">
+        <div className="keep-dark relative h-44 w-full overflow-hidden bg-zinc-950 sm:h-60">
           {metadata?.bannerImage ? (
             <img
               src={metadata.bannerImage}
@@ -824,9 +828,9 @@ export default function MangaDetail({
           <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/55 to-transparent" />
         </div>
 
-        <div className="relative -mt-16 flex flex-col gap-5 px-4 pb-5 sm:-mt-20 sm:flex-row sm:px-6 sm:pb-6">
+        <div className="relative -mt-20 flex flex-col gap-5 px-4 pb-6 sm:-mt-24 sm:flex-row sm:px-7 sm:pb-7">
           <div
-            className="h-52 w-36 shrink-0 self-center overflow-hidden rounded-xl border border-zinc-700/60 bg-zinc-800 shadow-2xl sm:self-start"
+            className="h-56 w-40 shrink-0 self-center overflow-hidden rounded-2xl border border-white/20 bg-zinc-800 shadow-2xl sm:self-start"
             style={
               ambientColor
                 ? { boxShadow: `0 16px 36px -10px rgba(${ambientColor.rgb}, 0.55)` }
@@ -853,26 +857,38 @@ export default function MangaDetail({
                 <span className="rounded-md bg-indigo-500/20 px-2 py-0.5 text-xs font-semibold text-indigo-300">
                   {manga.preferred_source}
                 </span>
-                {manga.id && onUpdateMeta && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const effectiveOrigin = manga.origin_country || metadata?.countryOfOrigin;
-                      const nextOrigin = effectiveOrigin === 'JP' ? 'KR' : 'JP';
-                      onUpdateMeta(manga.id, { origin_country: nextOrigin });
-                    }}
-                    title="Catégorie utilisée pour le profil lecteur (cliquer pour basculer Manga ↔ Webtoon/Manhwa)"
-                    className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${
-                      (manga.origin_country || metadata?.countryOfOrigin) === 'JP'
+                {manga.id && onUpdateMeta && (() => {
+                  const effectiveOrigin =
+                    manga.origin_country ||
+                    metadata?.countryOfOrigin ||
+                    (String(manga.preferred_source || '').toLowerCase() === 'comics tracker'
+                      ? 'US'
+                      : 'KR');
+                  const nextOrigin =
+                    effectiveOrigin === 'JP' ? 'KR' : effectiveOrigin === 'US' ? 'JP' : 'US';
+                  const badgeCls =
+                    effectiveOrigin === 'US'
+                      ? 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                      : effectiveOrigin === 'JP'
                         ? 'border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
-                        : 'border-violet-500/35 bg-violet-500/15 text-violet-300 hover:bg-violet-500/25'
-                    }`}
-                  >
-                    {(manga.origin_country || metadata?.countryOfOrigin) === 'JP'
-                      ? 'Manga'
-                      : 'Webtoon / Manhwa'}
-                  </button>
-                )}
+                        : 'border-violet-500/35 bg-violet-500/15 text-violet-300 hover:bg-violet-500/25';
+                  const badgeLabel =
+                    effectiveOrigin === 'US'
+                      ? 'Comics'
+                      : effectiveOrigin === 'JP'
+                        ? 'Manga'
+                        : 'Webtoon / Manhwa';
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateMeta(manga.id, { origin_country: nextOrigin })}
+                      title="Catégorie utilisée pour le profil lecteur (cliquer pour basculer Manga ↔ Webtoon ↔ Comics)"
+                      className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${badgeCls}`}
+                    >
+                      {badgeLabel}
+                    </button>
+                  );
+                })()}
                 {chapters.length > 0 && (
                   <span className="rounded-md bg-zinc-800/90 px-2 py-0.5 text-xs text-zinc-300">
                     {chapters.length} {unitPlural} disponibles
@@ -942,6 +958,24 @@ export default function MangaDetail({
                       {genre}
                     </span>
                   ))}
+                </div>
+              )}
+
+              {/* Auteurs / Artistes (Comics) */}
+              {(metadata?.writers?.length > 0 || metadata?.pencillers?.length > 0) && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400">
+                  {metadata.writers?.length > 0 && (
+                    <span>
+                      <strong className="text-zinc-300">Scénario :</strong>{' '}
+                      {metadata.writers.join(', ')}
+                    </span>
+                  )}
+                  {metadata.pencillers?.length > 0 && (
+                    <span>
+                      <strong className="text-zinc-300">Dessin :</strong>{' '}
+                      {metadata.pencillers.join(', ')}
+                    </span>
+                  )}
                 </div>
               )}
 
@@ -1143,6 +1177,52 @@ export default function MangaDetail({
               <ArrowLeftRight className="h-3.5 w-3.5" />
               Changer de source
             </button>
+
+            {manga.id && onDelete && (
+              confirmDelete ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={async () => {
+                      setDeleting(true);
+                      try {
+                        await onDelete(manga.id);
+                      } finally {
+                        setDeleting(false);
+                        setConfirmDelete(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 py-2.5 text-xs font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
+                  >
+                    {deleting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                    Confirmer la suppression
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => setConfirmDelete(false)}
+                    className="rounded-xl border border-zinc-700/80 bg-zinc-900 px-3 py-2.5 text-xs font-medium text-zinc-300 transition hover:text-white"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  title="Retirer cette œuvre de la bibliothèque"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-900 px-3 py-2.5 text-xs font-medium text-zinc-400 transition hover:border-red-500/50 hover:bg-red-500/10 hover:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Retirer
+                </button>
+              )
+            )}
           </div>
           </div>
         </div>

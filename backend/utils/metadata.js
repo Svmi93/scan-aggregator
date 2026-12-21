@@ -576,11 +576,234 @@ async function fetchFallbackFromSource(sourceName, mangaUrl) {
   return fallback;
 }
 
+function stripComicTitleNoise(rawTitle) {
+  return String(rawTitle || '')
+    .replace(/\s*\(scantrad[^)]*\)\s*/gi, '')
+    .replace(/\s*(?:tome|vol\.?|volume|intégrale|integrale|n°|#)\s*\d+[\s\S]*$/i, '')
+    .replace(/\s*\(\d{4}\)\s*$/g, '')
+    .replace(/\s*[-–—:]\s*$/, '')
+    .trim();
+}
+
+function humanizeCreatorSlug(slug) {
+  return String(slug || '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim();
+}
+
+function formatPublisherName(raw) {
+  const low = String(raw || '').toLowerCase();
+  if (low === 'dc') return 'DC Comics';
+  if (low === 'marvel') return 'Marvel';
+  if (low === 'independant') return 'Indépendant';
+  return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : null;
+}
+
+async function fetchWikipediaSummary(cleanTitle, lang = 'fr') {
+  const host = lang === 'fr' ? 'fr.wikipedia.org' : 'en.wikipedia.org';
+  const wikiHeaders = { 'User-Agent': 'ScanAggregator/1.0 (personal-reader)' };
+  const suffix = lang === 'fr' ? 'comics' : 'comics';
+
+  const queries = [`"${cleanTitle}" ${suffix}`, cleanTitle];
+  let bestPageTitle = null;
+
+  for (const q of queries) {
+    try {
+      const { data } = await httpClient.get(`https://${host}/w/api.php`, {
+        params: {
+          action: 'query',
+          list: 'search',
+          srsearch: q,
+          srlimit: 5,
+          format: 'json',
+        },
+        headers: wikiHeaders,
+        timeout: 6000,
+      });
+      const hits = Array.isArray(data?.query?.search) ? data.query.search : [];
+      if (hits.length === 0) continue;
+
+      const normQ = normalize(cleanTitle);
+      const ranked = hits
+        .map((h) => {
+          const scoreTitle = scoreTitleMatch(normQ, [h.title]);
+          const snippet = `${h.title} ${h.snippet || ''}`.toLowerCase();
+          const comicBoost =
+            /comic|bande dessin|super-h|superhero|marvel|dc comics|image comics|vertigo|dark horse|scénaris|dessinateur|graphic novel/.test(
+              snippet
+            )
+              ? 35
+              : 0;
+          return { title: h.title, score: scoreTitle + comicBoost };
+        })
+        .sort((a, b) => b.score - a.score);
+
+      if (ranked[0] && ranked[0].score >= 55) {
+        bestPageTitle = ranked[0].title;
+        break;
+      }
+    } catch {
+      // Essaie la requête suivante
+    }
+  }
+
+  if (!bestPageTitle) return null;
+
+  try {
+    const { data } = await httpClient.get(`https://${host}/w/api.php`, {
+      params: {
+        action: 'query',
+        prop: 'extracts',
+        exintro: 1,
+        explaintext: 1,
+        redirects: 1,
+        titles: bestPageTitle,
+        format: 'json',
+      },
+      headers: wikiHeaders,
+      timeout: 6000,
+    });
+    const pages = data?.query?.pages || {};
+    const pageObj = Object.values(pages)[0];
+    const extract = cleanDescription(pageObj?.extract);
+    if (!extract || extract.length < 40) return null;
+
+    return {
+      description: extract.slice(0, 1400),
+      siteUrl: `https://${host}/wiki/${encodeURIComponent(bestPageTitle.replace(/ /g, '_'))}`,
+      provider: lang === 'fr' ? 'Wikipédia FR' : 'Wikipedia EN',
+      lang,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function lookupComicsMetadata(rawTitle, mangaUrl = '') {
+  const baseTitle = stripComicTitleNoise(rawTitle) || String(rawTitle || '').trim();
+  const cacheKey = `comics::${normalize(baseTitle)}::${mangaUrl}`;
+  const cached = metadataCache.get(cacheKey);
+  if (cached) return { ...cached, cached: true };
+
+  let nativeDesc = null;
+  let publisher = null;
+  let periodName = null;
+  let writers = [];
+  let pencillers = [];
+  let year = null;
+  let status = null;
+  let siteUrl = mangaUrl || null;
+
+  // 1. Métadonnées natives depuis Comics Tracker (éditeur, période, auteurs, année, description)
+  if (mangaUrl && /comics-tracker/i.test(mangaUrl)) {
+    try {
+      const resolved = rewriteUrlToCurrentDomain('Comics Tracker', mangaUrl);
+      const parsedUrl = new URL(resolved);
+      const pathname = parsedUrl.pathname.replace(/\/+$/, '');
+      if (
+        pathname.startsWith('/comics/') ||
+        pathname.startsWith('/serie/') ||
+        pathname.startsWith('/run/') ||
+        pathname.startsWith('/period/')
+      ) {
+        const { data: html } = await httpClient.get(resolved, { timeout: 6500 });
+        const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+        const pp = m ? JSON.parse(m[1]).props?.pageProps || {} : {};
+
+        publisher = formatPublisherName(
+          pp.publisher || pp.periodPublisher || pp.run?.publisher || pp.period?.publisher
+        );
+        periodName =
+          pp.backLabel ||
+          pp.periodName ||
+          pp.period?.name ||
+          pp.parentPeriod?.name ||
+          null;
+        if (pp.run?.description) nativeDesc = cleanDescription(pp.run.description);
+        if (pp.serieInfo?.year) year = Number(pp.serieInfo.year) || null;
+        if (!year && pp.edition?.release_date) {
+          const y = Number.parseInt(String(pp.edition.release_date).slice(0, 4), 10);
+          if (Number.isFinite(y) && y > 1930) year = y;
+        }
+
+        const issueSamples = Array.isArray(pp.sommaire)
+          ? pp.sommaire
+          : Array.isArray(pp.serieIssues)
+            ? pp.serieIssues.slice(0, 5)
+            : [];
+        const writerSet = new Set();
+        const pencillerSet = new Set();
+        for (const iss of issueSamples) {
+          for (const w of Array.isArray(iss?.writers) ? iss.writers : []) {
+            writerSet.add(humanizeCreatorSlug(w));
+          }
+          for (const p of Array.isArray(iss?.pencillers) ? iss.pencillers : []) {
+            pencillerSet.add(humanizeCreatorSlug(p));
+          }
+        }
+        writers = Array.from(writerSet).slice(0, 4);
+        pencillers = Array.from(pencillerSet).slice(0, 4);
+      }
+    } catch {
+      // Continue avec Wikipédia
+    }
+  }
+
+  // 2. Résumé en français via Wikipédia FR (puis Wikipédia EN si absent)
+  let wiki = null;
+  if (!nativeDesc && baseTitle.length >= 2) {
+    wiki = await fetchWikipediaSummary(baseTitle, 'fr');
+    if (!wiki) {
+      wiki = await fetchWikipediaSummary(baseTitle, 'en');
+    }
+  }
+
+  const genres = ['Comics'];
+  if (publisher) genres.push(publisher);
+  if (periodName && periodName !== publisher && !genres.includes(periodName)) {
+    genres.push(periodName);
+  }
+
+  const payload = {
+    found: Boolean(nativeDesc || wiki || publisher || writers.length > 0),
+    provider: wiki?.provider || 'Comics Tracker',
+    status,
+    officialChapters: null,
+    volumes: null,
+    averageScore: null,
+    countryOfOrigin: 'US',
+    mediaType: 'comics',
+    publisher,
+    periodName,
+    writers,
+    pencillers,
+    siteUrl: wiki?.siteUrl || siteUrl,
+    malUrl: null,
+    bannerImage: null,
+    description: nativeDesc || wiki?.description || null,
+    descriptionLang: nativeDesc || wiki?.lang === 'fr' ? 'fr' : wiki?.lang || null,
+    genres,
+    year,
+    relations: [],
+  };
+
+  metadataCache.set(cacheKey, payload);
+  return { ...payload, cached: false };
+}
+
 export async function lookupMangaMetadata(rawTitle, { source = '', mangaUrl = '' } = {}) {
   const cleanTitle = String(rawTitle || '').trim();
   const queryNorm = normalize(cleanTitle);
   if (!queryNorm) {
     return { found: false };
+  }
+
+  if (
+    String(source || '').toLowerCase() === 'comics tracker' ||
+    /comics-tracker/i.test(String(mangaUrl || ''))
+  ) {
+    return lookupComicsMetadata(cleanTitle, mangaUrl);
   }
 
   let basePayload = metadataCache.get(queryNorm);

@@ -15,6 +15,7 @@ export const DEFAULT_DOMAINS = Object.freeze({
   'Anime-Sama': 'https://anime-sama.tv',
   MangasKaï: 'https://mangaskai.com',
   SushiScan: 'https://sushiscan.net',
+  'Comics Tracker': 'https://comics-tracker.net',
   Japscan: 'https://www.japscan.foo',
 });
 

@@ -199,6 +199,110 @@ export const mangadexSource = {
 
     return files.list.map((filename) => `${baseUrl}/${files.dir}/${hash}/${filename}`);
   },
+
+  async browse({ category = 'popular', page = 1 } = {}) {
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const limit = 24;
+    const offset = (safePage - 1) * limit;
+
+    const params = new URLSearchParams();
+    params.set('limit', String(limit));
+    params.set('offset', String(offset));
+    params.append('availableTranslatedLanguage[]', 'fr');
+    params.append('includes[]', 'cover_art');
+    params.append('contentRating[]', 'safe');
+    params.append('contentRating[]', 'suggestive');
+    params.append('contentRating[]', 'erotica');
+
+    if (category === 'latest') {
+      params.set('order[latestUploadedChapter]', 'desc');
+    } else if (category === 'top') {
+      params.set('order[rating]', 'desc');
+    } else {
+      params.set('order[followedCount]', 'desc');
+    }
+
+    if (category === 'popular_manga') {
+      params.append('originalLanguage[]', 'ja');
+    } else if (category === 'popular_manhwa') {
+      params.append('originalLanguage[]', 'ko');
+      params.append('originalLanguage[]', 'zh');
+      params.append('originalLanguage[]', 'zh-hk');
+    } else if (category === 'finished') {
+      params.append('status[]', 'completed');
+    }
+
+    const { data } = await httpClient.get(`${API_BASE}/manga?${params.toString()}`, {
+      headers: MANGADEX_HEADERS,
+      timeout: 10_000,
+    });
+
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const total = Number(data?.total) || 0;
+
+    const mapLang = (l) => {
+      if (l === 'ja') return 'JP';
+      if (l === 'ko') return 'KR';
+      if (l === 'zh' || l === 'zh-hk') return 'CN';
+      return null;
+    };
+
+    const mapStatus = (s) => {
+      if (s === 'completed') return 'FINISHED';
+      if (s === 'ongoing') return 'RELEASING';
+      if (s === 'hiatus') return 'HIATUS';
+      if (s === 'cancelled') return 'CANCELLED';
+      return null;
+    };
+
+    const items = list
+      .map((manga) => {
+        const id = manga?.id;
+        const attr = manga?.attributes;
+        if (!id || !attr) return null;
+
+        const title = pickBestTitle(attr.title, attr.altTitles);
+        if (!title) return null;
+
+        const coverRel = (manga.relationships || []).find((r) => r.type === 'cover_art');
+        const coverFile = coverRel?.attributes?.fileName;
+        const cover = coverFile ? `${COVERS_BASE}/${id}/${coverFile}.512.jpg` : null;
+        const desc = attr.description?.fr || attr.description?.en || null;
+        const genres = (attr.tags || [])
+          .filter((t) => t?.attributes?.group === 'genre')
+          .map((t) => t?.attributes?.name?.fr || t?.attributes?.name?.en)
+          .filter(Boolean)
+          .slice(0, 4);
+
+        const rawLast = Number.parseFloat(attr.lastChapter);
+
+        return {
+          id: `mangadex::${id}`,
+          title: title.trim(),
+          url: `${SITE_BASE}/title/${id}`,
+          sourceName: 'MangaDex (VF)',
+          referer: SITE_BASE,
+          cover,
+          bannerImage: null,
+          description: desc ? String(desc).replace(/\s+/g, ' ').trim() : null,
+          countryOfOrigin: mapLang(attr.originalLanguage),
+          status: mapStatus(attr.status),
+          averageScore: null,
+          year: attr.year || null,
+          chapters: Number.isFinite(rawLast) && rawLast > 0 ? rawLast : null,
+          genres,
+        };
+      })
+      .filter(Boolean);
+
+    return {
+      source: 'MangaDex (VF)',
+      category,
+      page: safePage,
+      hasNextPage: offset + list.length < total && offset + limit < 2000,
+      items,
+    };
+  },
 };
 
 export default mangadexSource;

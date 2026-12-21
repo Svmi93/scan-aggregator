@@ -237,6 +237,84 @@ export const sushiscanSource = {
 
     return pages;
   },
+
+  async browse({ category = 'popular', page = 1 } = {}) {
+    const baseUrl = getBaseUrl();
+    const safePage = Math.max(1, Number.parseInt(page, 10) || 1);
+    const ORDER_MAP = {
+      popular: 'popular',
+      latest: 'update',
+      new: 'latest',
+      alpha: 'title',
+    };
+    const order = ORDER_MAP[category] || 'popular';
+
+    const { data: html } = await httpClient.get(`${baseUrl}/catalogue/`, {
+      params: { page: safePage, order },
+      headers: { Referer: `${baseUrl}/catalogue/` },
+      timeout: 10_000,
+    });
+
+    const $ = cheerio.load(html);
+    const seen = new Set();
+    const items = [];
+
+    $('.bs .bsx a').each((_, el) => {
+      const href = $(el).attr('href');
+      if (!href || !href.includes('/catalogue/')) return;
+      const absUrl = toAbsoluteUrl(href);
+      if (!absUrl || seen.has(absUrl)) return;
+
+      const title = $(el).find('.tt').text().trim() || $(el).attr('title')?.trim() || '';
+      if (!title) return;
+
+      const cover = toAbsoluteUrl(
+        $(el).find('img').attr('data-src') ||
+          $(el).find('img').attr('data-lazy-src') ||
+          $(el).find('img').attr('src')
+      );
+      const epText = $(el).find('.epxs').text().trim();
+      const epNum = extractNumber(epText);
+      const rawScore = Number.parseFloat($(el).find('.numscore').text().trim().replace(',', '.'));
+      const averageScore =
+        Number.isFinite(rawScore) && rawScore > 0
+          ? rawScore <= 10
+            ? Math.round(rawScore * 10)
+            : Math.round(rawScore)
+          : null;
+
+      seen.add(absUrl);
+      items.push({
+        id: `sushiscan::${absUrl}`,
+        title,
+        url: absUrl,
+        sourceName: 'SushiScan',
+        referer: baseUrl,
+        cover,
+        bannerImage: null,
+        description: null,
+        countryOfOrigin: null,
+        status: null,
+        averageScore,
+        year: null,
+        chapters: epNum && !/^(?:volume|vol\.?|tome)\b/i.test(epText) ? epNum : null,
+        badgeLabel: epText || null,
+        genres: [],
+      });
+    });
+
+    const hasNextPage =
+      $('.hpage a.r, a.next.page-numbers').length > 0 ||
+      $(`a[href*="page=${safePage + 1}"]`).length > 0;
+
+    return {
+      source: 'SushiScan',
+      category,
+      page: safePage,
+      hasNextPage,
+      items,
+    };
+  },
 };
 
 export default sushiscanSource;

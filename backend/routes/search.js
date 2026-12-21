@@ -5,6 +5,7 @@ import {
   searchAllSources,
   getChaptersFromSource,
   getPagesFromSource,
+  browseSourceCatalog,
 } from '../sources/index.js';
 import {
   lookupMangaMetadata,
@@ -32,17 +33,18 @@ router.get('/sources', (_req, res) => {
 });
 
 /**
- * GET /api/search?q=...
- * Recherche comparative en parallèle sur toutes les sources actives.
+ * GET /api/search?q=...&media=all|manga|comics
+ * Recherche comparative en parallèle sur toutes les sources actives (ou filtrée par média).
  */
 router.get('/search', async (req, res) => {
   const q = String(req.query.q || '').trim();
+  const media = String(req.query.media || 'all').trim();
   if (q.length < 2) {
     return res.status(400).json({ error: 'Veuillez saisir au moins 2 caractères.' });
   }
 
   try {
-    const data = await searchAllSources(q);
+    const data = await searchAllSources(q, { media });
     res.json(data);
   } catch (err) {
     res.status(502).json({ error: err.message || 'Erreur lors de la recherche multi-sources.' });
@@ -133,15 +135,20 @@ router.get('/metadata', async (req, res) => {
 });
 
 /**
- * GET /api/discover?category=trending|popular_manhwa|top|finished&genre=Action&page=1
- * Renvoie les tendances, manhwas populaires, mieux notés et œuvres terminées via AniList.
+ * GET /api/discover?source=ALL|Aniverse|Anime-Sama|MangasKaï|SushiScan|MangaDex%20(VF)&category=...&genre=...&page=1
+ * Renvoie soit le catalogue AniList global, soit directement le catalogue de la source choisie.
  */
 router.get('/discover', async (req, res) => {
+  const source = String(req.query.source || '').trim();
   const category = String(req.query.category || 'trending').trim();
   const genre = String(req.query.genre || '').trim();
   const page = Number.parseInt(req.query.page || '1', 10) || 1;
 
   try {
+    if (source && source.toLowerCase() !== 'all' && source.toLowerCase() !== 'anilist') {
+      const catalog = await browseSourceCatalog(source, { category, genre, page });
+      return res.json(catalog);
+    }
     const catalog = await fetchDiscoverCatalog({ category, genre, page });
     res.json(catalog);
   } catch (err) {
