@@ -97,19 +97,25 @@ function getCoverSrc(item, sourceDomains = {}) {
 }
 
 function getResumeMeta(item) {
+  const isCompleted = item.status === 'COMPLETED';
   const lastRead = Number(item.last_read_chapter) || 0;
   const latest = Number(item.latest_available_chapter) || 0;
-  const unreadCount = Math.max(0, Math.floor(latest - lastRead));
-  const progressPct = latest > 0 ? Math.min(100, Math.round((lastRead / latest) * 100)) : 0;
+  const unreadCount = isCompleted ? 0 : Math.max(0, Math.floor(latest - lastRead));
+  const progressPct = isCompleted
+    ? 100
+    : latest > 0
+      ? Math.min(100, Math.round((lastRead / latest) * 100))
+      : 0;
   const isMidChapter =
+    !isCompleted &&
     lastRead > 0 &&
     item.last_scroll_percent < 95 &&
     (Number(item.last_read_page) > 1 || item.last_scroll_percent > 2);
-  const isChapterFinished = lastRead > 0 && item.last_scroll_percent >= 95;
+  const isChapterFinished = isCompleted || (lastRead > 0 && item.last_scroll_percent >= 95);
 
-  let actionLabel = 'Commencer';
+  let actionLabel = isCompleted ? 'Relire' : 'Commencer';
   let resumeMode = 'resume';
-  if (lastRead > 0) {
+  if (!isCompleted && lastRead > 0) {
     if (isChapterFinished && latest > lastRead) {
       actionLabel = 'Chapitre suivant';
       resumeMode = 'next';
@@ -122,7 +128,7 @@ function getResumeMeta(item) {
     }
   }
 
-  return { lastRead, latest, unreadCount, progressPct, isMidChapter, actionLabel, resumeMode };
+  return { lastRead, latest, unreadCount, progressPct, isMidChapter, isCompleted, actionLabel, resumeMode };
 }
 
 export default function Library({
@@ -1714,9 +1720,12 @@ export default function Library({
 
                   <div className="mt-1 flex items-center justify-between gap-1.5 text-[11px] text-zinc-400">
                     <span className="min-w-0 truncate">
-                      <span className="font-medium text-zinc-300">
-                        {meta.lastRead > 0 ? `Ch. ${meta.lastRead}` : 'À lire'}
-                        {meta.latest > 0 ? ` / ${meta.latest}` : ''}
+                      <span className={`font-medium ${meta.isCompleted ? 'text-emerald-400' : 'text-zinc-300'}`}>
+                        {meta.isCompleted
+                          ? 'Terminé'
+                          : meta.lastRead > 0
+                            ? `Ch. ${meta.lastRead}${meta.latest > 0 ? ` / ${meta.latest}` : ''}`
+                            : `À lire${meta.latest > 0 ? ` · ${meta.latest}` : ''}`}
                       </span>
                       <span className="mx-1 opacity-50">·</span>
                       <span>{item.preferred_source}</span>
@@ -1728,9 +1737,9 @@ export default function Library({
                           <Star className="h-2.5 w-2.5 fill-current" />
                           {item.rating}
                         </span>
-                      ) : meta.latest > 0 && meta.lastRead >= meta.latest ? (
+                      ) : meta.isCompleted || (meta.latest > 0 && meta.lastRead >= meta.latest) ? (
                         <CheckCircle2
-                          title="À jour"
+                          title={meta.isCompleted ? 'Terminé' : 'À jour'}
                           className="h-3.5 w-3.5 text-emerald-400"
                         />
                       ) : null}

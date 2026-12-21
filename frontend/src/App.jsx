@@ -157,6 +157,13 @@ export default function App() {
       const data = await api.getLibrary();
       const freshItems = data.items || [];
       setLibraryItems(freshItems);
+      setDetailManga((prev) => {
+        if (!prev) return prev;
+        const match = freshItems.find(
+          (i) => (prev.id && i.id === prev.id) || (prev.manga_url && i.manga_url === prev.manga_url)
+        );
+        return match ? { ...prev, ...match } : prev;
+      });
       saveLibrarySnapshot(freshItems);
       setOfflineMode(false);
       setBannerError(null);
@@ -599,6 +606,22 @@ export default function App() {
     loadLibrary({ silent: true });
   }, [readerOrigin, loadLibrary, refreshOfflineCount]);
 
+  const handleFinishToDetail = useCallback(
+    (finishedManga) => {
+      if (finishedManga) {
+        setDetailManga(finishedManga);
+        setDetailOrigin('library');
+        setView('detail');
+      } else {
+        setView(readerOrigin);
+      }
+      setReaderState(null);
+      refreshOfflineCount();
+      loadLibrary({ silent: true });
+    },
+    [readerOrigin, loadLibrary, refreshOfflineCount]
+  );
+
   const handleOpenOfflineChapter = useCallback(
     (group, chapter) => {
       const existing = libraryItems.find((i) => i.manga_url === group.mangaUrl);
@@ -753,6 +776,7 @@ export default function App() {
         initialChapterUrl={readerState.initialChapterUrl}
         initialPage={readerState.initialPage || null}
         onBack={handleBackFromReader}
+        onFinishToDetail={handleFinishToDetail}
         onProgressUpdated={upsertLocalLibraryItem}
       />
     );

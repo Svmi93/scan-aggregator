@@ -523,17 +523,25 @@ export default function MangaDetail({
     }
     setCollapsedSections(initialCollapsed);
   }, [sectionGroups, collapsedSections, lastRead]);
+  const isCompletedStatus = manga.status === 'COMPLETED';
   const latestNum = latestChapter?.number || Number(manga.latest_available_chapter) || 0;
   const isMidChapter =
+    !isCompletedStatus &&
     lastRead > 0 &&
     manga.last_scroll_percent < 95 &&
     (Number(manga.last_read_page) > 1 || manga.last_scroll_percent > 2);
-  const isChapterFinished = lastRead > 0 && manga.last_scroll_percent >= 95;
-  const progressPct = latestNum > 0 ? Math.min(100, Math.round((lastRead / latestNum) * 100)) : 0;
+  const isChapterFinished = isCompletedStatus || (lastRead > 0 && manga.last_scroll_percent >= 95);
+  const progressPct = isCompletedStatus
+    ? 100
+    : latestNum > 0
+      ? Math.min(100, Math.round((lastRead / latestNum) * 100))
+      : 0;
 
-  let primaryLabel = `Commencer (${unitShort} 1)`;
+  let primaryLabel = isCompletedStatus
+    ? `Relire (${unitShort} 1)`
+    : `Commencer (${unitShort} 1)`;
   let primaryMode = 'resume';
-  if (lastRead > 0) {
+  if (!isCompletedStatus && lastRead > 0) {
     if (isChapterFinished && latestNum > lastRead) {
       primaryLabel = `${unitSingular} suivant`;
       primaryMode = 'next';
@@ -1190,10 +1198,14 @@ export default function MangaDetail({
                 aria-label={`Statut de ${manga.title}`}
                 value={manga.status || 'READING'}
                 onChange={(e) => onStatusChange?.(manga.id, e.target.value)}
-                className="rounded-xl border border-zinc-700/80 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-200 focus:border-indigo-500 focus:outline-none"
+                className={`rounded-xl border px-3 py-2.5 text-xs font-semibold focus:border-indigo-500 focus:outline-none ${
+                  manga.status === 'COMPLETED'
+                    ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
+                    : 'border-zinc-700/80 bg-zinc-950 text-zinc-200'
+                }`}
               >
                 {Object.entries(STATUS_LABELS).map(([val, label]) => (
-                  <option key={val} value={val}>
+                  <option key={val} value={val} className="bg-zinc-900 text-zinc-100">
                     {label}
                   </option>
                 ))}

@@ -563,6 +563,8 @@ export async function updateLibraryMeta(
       ? String(origin_country).trim().toUpperCase().slice(0, 12) || null
       : null;
 
+  const isMarkingCompleted = status === 'COMPLETED';
+
   await db.execute({
     sql: `
       UPDATE library
@@ -571,6 +573,14 @@ export async function updateLibraryMeta(
         cover_url = COALESCE(?, cover_url),
         preferred_source = COALESCE(?, preferred_source),
         manga_url = COALESCE(?, manga_url),
+        last_read_chapter = CASE
+          WHEN ? = 1 AND latest_available_chapter > last_read_chapter THEN latest_available_chapter
+          ELSE last_read_chapter
+        END,
+        last_scroll_percent = CASE
+          WHEN ? = 1 THEN 100
+          ELSE last_scroll_percent
+        END,
         last_read_chapter_url = CASE
           WHEN ? = 1 THEN NULL
           ELSE last_read_chapter_url
@@ -596,6 +606,8 @@ export async function updateLibraryMeta(
       cover_url ?? null,
       preferred_source ?? null,
       manga_url ?? null,
+      isMarkingCompleted ? 1 : 0,
+      isMarkingCompleted ? 1 : 0,
       shouldClearChapterUrl ? 1 : 0,
       latest_available_chapter !== undefined && latest_available_chapter !== null
         ? Number(latest_available_chapter)

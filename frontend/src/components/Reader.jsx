@@ -231,6 +231,7 @@ export default function Reader({
   initialChapterUrl = null,
   initialPage = null,
   onBack,
+  onFinishToDetail,
   onProgressUpdated,
 }) {
   const [chapters, setChapters] = useState([]);
@@ -421,25 +422,26 @@ export default function Reader({
   }, []);
 
   const persistProgress = useCallback(
-    async ({ chapterNumber, chapterUrl, page, scrollPct, useBeacon = false }) => {
+    async ({ chapterNumber, chapterUrl, page, scrollPct, status = undefined, useBeacon = false }) => {
       const currentManga = mangaRef.current;
-      if (!currentManga?.id || !chapterNumber) return;
+      if (!currentManga?.id || !chapterNumber) return null;
 
       const roundedPct = Math.round(scrollPct * 10) / 10;
-      const saveKey = `${chapterNumber}|${page}|${Math.round(roundedPct)}`;
-      if (saveKey === lastSavedKeyRef.current) return;
+      const saveKey = `${chapterNumber}|${page}|${Math.round(roundedPct)}|${status || ''}`;
+      if (saveKey === lastSavedKeyRef.current) return currentManga;
 
       const payload = {
         last_read_chapter: chapterNumber,
         last_read_chapter_url: chapterUrl,
         last_read_page: page,
         last_scroll_percent: roundedPct,
+        ...(status ? { status } : {}),
       };
 
       if (useBeacon) {
         lastSavedKeyRef.current = saveKey;
         api.sendProgressBeacon(currentManga.id, payload);
-        return;
+        return { ...currentManga, ...payload };
       }
 
       try {
@@ -448,12 +450,15 @@ export default function Reader({
         lastSavedKeyRef.current = saveKey;
         setSaveState('saved');
         onProgressUpdatedRef.current?.(updated);
+        return updated;
       } catch {
         // Hors-ligne : met la progression en file d'attente locale + met à jour la bibliothèque locale
         queueOfflineProgress(currentManga.id, payload);
         lastSavedKeyRef.current = saveKey;
         setSaveState('saved');
-        onProgressUpdatedRef.current?.({ ...currentManga, ...payload });
+        const optimistic = { ...currentManga, ...payload };
+        onProgressUpdatedRef.current?.(optimistic);
+        return optimistic;
       }
     },
     []
@@ -974,6 +979,67 @@ export default function Reader({
   const hasPrev = activeIndex > 0;
   const hasNext = activeIndex >= 0 && activeIndex < chapters.length - 1;
 
+  // Détermine si atteindre la fin du dernier chapitre/tome doit passer automatiquement le statut en "Terminé"
+  const shouldAutoComplete = useMemo(() => {
+    if (hasNext || chapters.length === 0) return false;
+    if (manga.publication_status === 'FINISHED') return true;
+    if (isComicsSource) {
+      const urlStr = String(manga.manga_url || '');
+      if (urlStr.includes('/scantrad')) return false;
+      return (
+        chapters.length === 1 ||
+        /\/guide\/|\/avengers-doomsday|\/run\/|\/comics\//i.test(urlStr)
+      );
+    }
+    return false;
+  }, [hasNext, chapters.length, manga.publication_status, manga.manga_url, isComicsSource]);
+
+  const handleFinishReading = useCallback(async () => {
+    const p = progressRef.current;
+    const targetChapter = activeChapter?.number || p.chapterNumber;
+    const targetUrl = activeChapter?.url || p.chapterUrl;
+    const finalPage = Math.max(p.page || 1, pages.length || 1);
+    const nextStatus = shouldAutoComplete ? 'COMPLETED' : undefined;
+
+    if (targetUrl && finishedOfflineUrlsRef.current.has(targetUrl)) {
+      deleteOfflineChapter(targetUrl);
+      finishedOfflineUrlsRef.current.delete(targetUrl);
+    }
+
+    let updated = mangaRef.current;
+    if (targetChapter) {
+      const saved = await persistProgress({
+        chapterNumber: targetChapter,
+        chapterUrl: targetUrl,
+        page: finalPage,
+        scrollPct: 100,
+        status: nextStatus,
+      });
+      if (saved) updated = saved;
+    }
+
+    if (onFinishToDetail) {
+      onFinishToDetail(updated);
+    } else {
+      onBack?.();
+    }
+  }, [activeChapter, pages.length, shouldAutoComplete, persistProgress, onFinishToDetail, onBack]);
+
+  // Auto-passe en "Terminé" dès qu'on atteint la toute fin d'une œuvre finie (ex. album comic, guide ou manga terminé)
+  useEffect(() => {
+    if (!shouldAutoComplete || !activeChapter || pages.length === 0) return;
+    const atEnd = isPagedMode ? currentPage >= pages.length : scrollPercent >= 96;
+    if (!atEnd || mangaRef.current?.status === 'COMPLETED') return;
+
+    persistProgress({
+      chapterNumber: activeChapter.number,
+      chapterUrl: activeChapter.url,
+      page: pages.length,
+      scrollPct: 100,
+      status: 'COMPLETED',
+    });
+  }, [shouldAutoComplete, activeChapter, pages.length, isPagedMode, currentPage, scrollPercent, persistProgress]);
+
   const goNextPage = useCallback(() => {
     if (!isPagedMode || pages.length === 0) return;
     const next = currentPage + pageStep;
@@ -981,8 +1047,19 @@ export default function Reader({
       setCurrentPage(next);
     } else if (hasNext) {
       goToChapterIndex(activeIndex + 1);
+    } else {
+      handleFinishReading();
     }
-  }, [isPagedMode, pages.length, currentPage, pageStep, hasNext, goToChapterIndex, activeIndex]);
+  }, [
+    isPagedMode,
+    pages.length,
+    currentPage,
+    pageStep,
+    hasNext,
+    goToChapterIndex,
+    activeIndex,
+    handleFinishReading,
+  ]);
 
   const goPrevPage = useCallback(() => {
     if (!isPagedMode || pages.length === 0) return;
@@ -1979,10 +2056,13 @@ export default function Reader({
               ) : (
                 <button
                   type="button"
-                  onClick={onBack}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
+                  onClick={handleFinishReading}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-500"
                 >
-                  Dernier chapitre atteint · Retour
+                  <Check className="h-4 w-4" />
+                  {shouldAutoComplete
+                    ? 'Œuvre terminée · Retour à la fiche'
+                    : 'À jour · Retour à la fiche'}
                 </button>
               )}
             </div>
@@ -2058,15 +2138,28 @@ export default function Reader({
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={!hasNext}
-              onClick={() => goToChapterIndex(activeIndex + 1)}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
-            >
-              <span className="hidden sm:inline">Ch. suiv.</span>
-              <ChevronRight className="h-4 w-4" />
-            </button>
+            {hasNext ? (
+              <button
+                type="button"
+                onClick={() => goToChapterIndex(activeIndex + 1)}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-500"
+              >
+                <span className="hidden sm:inline">Ch. suiv.</span>
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleFinishReading}
+                title={shouldAutoComplete ? 'Marquer terminé et revenir à la fiche' : 'Revenir à la fiche de l’œuvre'}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+              >
+                <Check className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">
+                  {shouldAutoComplete ? 'Terminer' : 'Fiche'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </footer>
