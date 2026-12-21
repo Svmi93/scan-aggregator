@@ -102,6 +102,9 @@ export const api = {
       `/pages?source=${encodeURIComponent(source)}&chapterUrl=${encodeURIComponent(chapterUrl)}`
     ),
 
+  getComicSommaire: (editionUrl) =>
+    request(`/comics/sommaire?editionUrl=${encodeURIComponent(editionUrl)}`),
+
   getMetadata: (title, { source = '', mangaUrl = '' } = {}) => {
     const p = new URLSearchParams({ title });
     if (source) p.set('source', source);

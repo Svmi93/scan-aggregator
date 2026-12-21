@@ -702,12 +702,25 @@ async function lookupComicsMetadata(rawTitle, mangaUrl = '') {
       const parsedUrl = new URL(resolved);
       const pathname = parsedUrl.pathname.replace(/\/+$/, '');
       if (
+        pathname.startsWith('/guide/') ||
+        pathname === '/avengers-doomsday' ||
         pathname.startsWith('/comics/') ||
         pathname.startsWith('/serie/') ||
         pathname.startsWith('/run/') ||
         pathname.startsWith('/period/')
       ) {
         const { data: html } = await httpClient.get(resolved, { timeout: 6500 });
+        if (pathname.startsWith('/guide/') || pathname === '/avengers-doomsday') {
+          const $g = cheerio.load(html);
+          const metaDesc = cleanDescription(
+            $g('meta[name="description"]').attr('content') ||
+              $g('meta[property="og:description"]').attr('content')
+          );
+          if (metaDesc && !/ordres de lecture, éditions VF et catalogue Marvel, DC/i.test(metaDesc)) {
+            nativeDesc = metaDesc;
+          }
+          periodName = 'Guide de lecture';
+        }
         const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
         const pp = m ? JSON.parse(m[1]).props?.pageProps || {} : {};
 

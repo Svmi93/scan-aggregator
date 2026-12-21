@@ -15,6 +15,7 @@ import {
   Clock,
   Globe,
   ArrowDownAZ,
+  Compass,
 } from 'lucide-react';
 import { api } from '../api/client.js';
 
@@ -61,6 +62,7 @@ const SOURCE_CATEGORIES = {
   ],
   'Comics Tracker': [
     { key: 'scantrad', label: 'Scantrad VF', icon: Flame },
+    { key: 'guides', label: 'Guides & Events', icon: Compass },
     { key: 'dc', label: 'DC All-In & Absolute', icon: Sparkles },
     { key: 'marvel', label: 'Marvel & Ultimate', icon: Trophy },
     { key: 'independant', label: 'Indépendants', icon: BookOpen },

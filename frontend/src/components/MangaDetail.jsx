@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calendar,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -160,7 +161,8 @@ export default function MangaDetail({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const [sortDesc, setSortDesc] = useState(true);
+  const isReadingGuide = /\/guide\/|\/avengers-doomsday/i.test(String(manga.manga_url || ''));
+  const [sortDesc, setSortDesc] = useState(() => !isReadingGuide);
   const [filterText, setFilterText] = useState('');
   const [adding, setAdding] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -188,6 +190,9 @@ export default function MangaDetail({
   const [offlineError, setOfflineError] = useState(null);
   const [showDownloadPanel, setShowDownloadPanel] = useState(false);
   const [expandedSommaires, setExpandedSommaires] = useState(() => new Set());
+  const [loadedSommaires, setLoadedSommaires] = useState({});
+  const [loadingSommaireUrl, setLoadingSommaireUrl] = useState(null);
+  const [collapsedSections, setCollapsedSections] = useState(null);
   const [customBatchCount, setCustomBatchCount] = useState('15');
   const [rangeFrom, setRangeFrom] = useState('');
   const [rangeTo, setRangeTo] = useState('');
@@ -466,11 +471,58 @@ export default function MangaDetail({
     const list = sortDesc ? [...chapters].reverse() : [...chapters];
     if (!q) return list;
     return list.filter(
-      (ch) => String(ch.number).includes(q) || ch.title.toLowerCase().includes(q)
+      (ch) =>
+        String(ch.number).includes(q) ||
+        ch.title.toLowerCase().includes(q) ||
+        String(ch.section || '').toLowerCase().includes(q)
     );
   }, [chapters, sortDesc, filterText]);
 
+  const sectionGroups = useMemo(() => {
+    const hasSections = visibleChapters.some((ch) => Boolean(ch.section));
+    if (!hasSections) return null;
+    const groups = [];
+    for (const ch of visibleChapters) {
+      const label = ch.section || 'Autres';
+      const last = groups[groups.length - 1];
+      if (last && last.label === label) {
+        last.chapters.push(ch);
+      } else {
+        groups.push({
+          key: `${groups.length}::${label}`,
+          label,
+          blurb: ch.sectionBlurb || null,
+          chapters: [ch],
+        });
+      }
+    }
+    return groups;
+  }, [visibleChapters]);
+
   const lastRead = Number(manga.last_read_chapter) || 0;
+
+  // Réinitialise l'état déplié/replié des étapes quand on change de guide
+  useEffect(() => {
+    setCollapsedSections(null);
+  }, [manga.manga_url]);
+
+  // Pour les guides à >= 4 étapes, n'ouvre au départ que l'étape en cours (ou la 1re)
+  useEffect(() => {
+    if (!sectionGroups || collapsedSections !== null) return;
+    if (sectionGroups.length < 4) {
+      setCollapsedSections(new Set());
+      return;
+    }
+    const activeGroup =
+      (lastRead > 0 &&
+        sectionGroups.find((g) => g.chapters.some((c) => c.number === lastRead))) ||
+      sectionGroups[0];
+    const initialCollapsed = new Set();
+    for (const g of sectionGroups) {
+      if (g.label !== activeGroup.label) initialCollapsed.add(g.label);
+    }
+    setCollapsedSections(initialCollapsed);
+  }, [sectionGroups, collapsedSections, lastRead]);
   const latestNum = latestChapter?.number || Number(manga.latest_available_chapter) || 0;
   const isMidChapter =
     lastRead > 0 &&
@@ -498,7 +550,15 @@ export default function MangaDetail({
     sourceDomains[manga.preferred_source] ||
     SOURCE_REFERERS[manga.preferred_source] ||
     manga.manga_url;
-  const coverSrc = manga.cover_url ? api.getProxyUrl(manga.cover_url, referer) : null;
+  const isComicsSource =
+    String(manga.preferred_source || '').toLowerCase() === 'comics tracker';
+  const tomeOneCover = isComicsSource
+    ? chapters.find((ch) => ch.kind === 'tome' && ch.cover)?.cover ||
+      chapters.find((ch) => ch.cover)?.cover ||
+      null
+    : null;
+  const effectiveCoverUrl = tomeOneCover || manga.cover_url;
+  const coverSrc = effectiveCoverUrl ? api.getProxyUrl(effectiveCoverUrl, referer) : null;
 
   async function handleFollow() {
     if (!onAddToLibrary) return;
@@ -997,7 +1057,7 @@ export default function MangaDetail({
                       </button>
                     )}
 
-                    {(looksEnglish || translatedSynopsis) && (
+                    {((looksEnglish && metadata?.descriptionLang !== 'fr') || translatedSynopsis) && (
                       <button
                         type="button"
                         disabled={translating}
@@ -1822,21 +1882,54 @@ export default function MangaDetail({
             Aucun chapitre ne correspond à « {filterText} ».
           </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/40 divide-y divide-zinc-800/70">
-            {visibleChapters.map((ch) => {
+          (() => {
+            const renderChapterRow = (ch) => {
               const dateInfo = formatChapterDate(ch.date);
               const isCurrent = lastRead > 0 && ch.number === lastRead;
               const isRead = lastRead > 0 && ch.number < lastRead;
               const isNew = !isRead && !isCurrent && dateInfo && dateInfo.diffDays < 7;
               const isOffline = offlineInfo.urls.has(ch.url);
               const isDownloadingThis = downloadingUrl === ch.url;
-              const sommaireList = Array.isArray(ch.sommaire) ? ch.sommaire : [];
+              const loadedEntry = loadedSommaires[ch.url];
+              const sommaireList = Array.isArray(ch.sommaire)
+                ? ch.sommaire
+                : Array.isArray(loadedEntry)
+                  ? loadedEntry
+                  : [];
+              const hasPreloadedSommaire = Array.isArray(ch.sommaire);
+              const canFetchSommaire =
+                isComicsSource &&
+                !hasPreloadedSommaire &&
+                loadedEntry === undefined &&
+                ch.url?.includes('/comics/');
               const hasSommaire = sommaireList.length > 1;
+              const isLoadingSommaire = loadingSommaireUrl === ch.url;
               const isSommaireOpen =
                 hasSommaire &&
                 (visibleChapters.length === 1 || expandedSommaires.has(ch.url));
 
-              const toggleSommaire = () => {
+              const toggleSommaire = async () => {
+                if (canFetchSommaire) {
+                  setLoadingSommaireUrl(ch.url);
+                  try {
+                    const data = await api.getComicSommaire(ch.url);
+                    const list = Array.isArray(data?.sommaire) ? data.sommaire : [];
+                    setLoadedSommaires((prev) => ({ ...prev, [ch.url]: list }));
+                    if (list.length > 1) {
+                      setExpandedSommaires((prev) => {
+                        const next = new Set(prev);
+                        next.add(ch.url);
+                        return next;
+                      });
+                    }
+                  } catch {
+                    setLoadedSommaires((prev) => ({ ...prev, [ch.url]: [] }));
+                  } finally {
+                    setLoadingSommaireUrl(null);
+                  }
+                  return;
+                }
+
                 setExpandedSommaires((prev) => {
                   const next = new Set(prev);
                   if (next.has(ch.url)) next.delete(ch.url);
@@ -1845,63 +1938,83 @@ export default function MangaDetail({
                 });
               };
 
+              const chCoverSrc = ch.cover ? api.getProxyUrl(ch.cover, referer) : null;
+
               return (
                 <div key={ch.url} className={isCurrent ? 'bg-indigo-950/30' : ''}>
-                  <div className="flex items-center justify-between gap-2 px-4 py-2.5 transition hover:bg-zinc-800/70">
+                  <div className="flex items-center justify-between gap-3 px-4 py-2.5 transition hover:bg-zinc-800/70">
                     <button
                       type="button"
                       onClick={() => onOpenChapter(manga, ch)}
-                      className="flex min-w-0 flex-1 items-center gap-2.5 py-0.5 text-left"
+                      className="flex min-w-0 flex-1 items-center gap-3 py-0.5 text-left"
                     >
-                      <span
-                        className={`truncate text-sm font-medium ${
-                          isCurrent
-                            ? 'font-semibold text-indigo-300'
-                            : isRead
-                              ? 'text-zinc-500'
-                              : 'text-zinc-100'
-                        }`}
-                      >
-                        {ch.title}
-                      </span>
-
-                      {isCurrent && (
-                        <span className="shrink-0 rounded-md bg-indigo-500/20 px-2 py-0.5 text-[11px] font-semibold text-indigo-300">
-                          {isMidChapter
-                            ? `En cours · P.${manga.last_read_page || 1} (${Math.round(
-                                manga.last_scroll_percent
-                              )}%)`
-                            : 'Dernier lu'}
-                        </span>
+                      {chCoverSrc && (
+                        <div className="h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-zinc-800 shadow-md ring-1 ring-white/10 sm:h-24 sm:w-16">
+                          <img
+                            src={chCoverSrc}
+                            alt={`Couverture de ${ch.title}`}
+                            loading="lazy"
+                            decoding="async"
+                            className="img-fade-in h-full w-full object-cover"
+                          />
+                        </div>
                       )}
 
-                      {isRead && (
-                        <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-emerald-500/80">
-                          <Check className="h-3.5 w-3.5" />
-                          Lu
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <span
+                          className={`truncate text-sm font-medium ${
+                            isCurrent
+                              ? 'font-semibold text-indigo-300'
+                              : isRead
+                                ? 'text-zinc-500'
+                                : 'text-zinc-100'
+                          }`}
+                        >
+                          {ch.title}
                         </span>
-                      )}
 
-                      {isNew && (
-                        <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-300">
-                          Nouveau
-                        </span>
-                      )}
+                        {isCurrent && (
+                          <span className="shrink-0 rounded-md bg-indigo-500/20 px-2 py-0.5 text-[11px] font-semibold text-indigo-300">
+                            {isMidChapter
+                              ? `En cours · P.${manga.last_read_page || 1} (${Math.round(
+                                  manga.last_scroll_percent
+                                )}%)`
+                              : 'Dernier lu'}
+                          </span>
+                        )}
+
+                        {isRead && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-emerald-500/80">
+                            <Check className="h-3.5 w-3.5" />
+                            Lu
+                          </span>
+                        )}
+
+                        {isNew && (
+                          <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-300">
+                            Nouveau
+                          </span>
+                        )}
+                      </div>
                     </button>
 
                     {/* Sommaire toggle + Date d'ajout + hors-ligne + bouton marque-page 1 clic */}
                     <div className="flex shrink-0 items-center gap-2">
-                      {hasSommaire && visibleChapters.length > 1 && (
+                      {((hasSommaire && visibleChapters.length > 1) || canFetchSommaire) && (
                         <button
                           type="button"
+                          disabled={isLoadingSommaire}
                           onClick={toggleSommaire}
-                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition disabled:opacity-60 ${
                             isSommaireOpen
                               ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
                               : 'border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-indigo-500/50 hover:text-white'
                           }`}
                         >
-                          Sommaire ({sommaireList.length})
+                          {isLoadingSommaire ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : null}
+                          {hasSommaire ? `Sommaire (${sommaireList.length})` : 'Sommaire'}
                         </button>
                       )}
 
@@ -1983,35 +2096,173 @@ export default function MangaDetail({
                         </span>
                       </div>
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                        {sommaireList.map((entry) => (
-                          <button
-                            key={`${ch.url}-som-${entry.index}`}
-                            type="button"
-                            onClick={() => onOpenChapter(manga, ch, entry.page)}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-3 py-2 text-left text-xs transition hover:border-indigo-500/60 hover:bg-zinc-800/80"
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-500/15 text-[10px] font-bold text-indigo-300">
-                                {entry.index}
+                        {sommaireList.map((entry) => {
+                          const entryCoverSrc = entry.cover
+                            ? api.getProxyUrl(entry.cover, referer)
+                            : null;
+                          return (
+                            <button
+                              key={`${ch.url}-som-${entry.index}`}
+                              type="button"
+                              onClick={() => onOpenChapter(manga, ch, entry.page)}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-2.5 py-2 text-left text-xs transition hover:border-indigo-500/60 hover:bg-zinc-800/80"
+                            >
+                              <span className="flex min-w-0 items-center gap-2.5">
+                                {entryCoverSrc ? (
+                                  <div className="h-12 w-8 shrink-0 overflow-hidden rounded bg-zinc-800 shadow ring-1 ring-white/10">
+                                    <img
+                                      src={entryCoverSrc}
+                                      alt=""
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  </div>
+                                ) : (
+                                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-500/15 text-[10px] font-bold text-indigo-300">
+                                    {entry.index}
+                                  </span>
+                                )}
+                                <span className="truncate font-medium text-zinc-200">
+                                  {entry.title}
+                                </span>
                               </span>
-                              <span className="truncate font-medium text-zinc-200">
-                                {entry.title}
-                              </span>
-                            </span>
-                            {entry.page ? (
-                              <span className="shrink-0 rounded-md bg-zinc-800 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400">
-                                p. {entry.page}
-                              </span>
-                            ) : null}
-                          </button>
-                        ))}
+                              {entry.page ? (
+                                <span className="shrink-0 rounded-md bg-zinc-800 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400">
+                                  p. {entry.page}
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
                 </div>
               );
-            })}
-          </div>
+            };
+
+            if (sectionGroups) {
+              const effectiveCollapsed = filterText.trim()
+                ? new Set()
+                : collapsedSections || new Set();
+              const allCollapsed = sectionGroups.every((g) => effectiveCollapsed.has(g.label));
+
+              const toggleSection = (label) => {
+                setCollapsedSections((prev) => {
+                  const next = new Set(prev || []);
+                  if (next.has(label)) next.delete(label);
+                  else next.add(label);
+                  return next;
+                });
+              };
+
+              const toggleAllSections = () => {
+                if (allCollapsed) {
+                  setCollapsedSections(new Set());
+                } else {
+                  setCollapsedSections(new Set(sectionGroups.map((g) => g.label)));
+                }
+              };
+
+              return (
+                <div className="space-y-2.5">
+                  {sectionGroups.length > 1 && !filterText.trim() && (
+                    <div className="flex items-center justify-between px-1 text-xs text-zinc-400">
+                      <span>
+                        {sectionGroups.length} étapes de lecture
+                      </span>
+                      <button
+                        type="button"
+                        onClick={toggleAllSections}
+                        className="rounded-full border border-zinc-800 bg-zinc-900/80 px-3 py-1 text-[11px] font-semibold text-zinc-300 transition hover:border-indigo-500/50 hover:text-white"
+                      >
+                        {allCollapsed ? 'Tout déplier' : 'Tout replier'}
+                      </button>
+                    </div>
+                  )}
+
+                  {sectionGroups.map((group) => {
+                    const isOpen = !effectiveCollapsed.has(group.label);
+                    const readInGroup =
+                      lastRead > 0
+                        ? group.chapters.filter((c) => c.number <= lastRead).length
+                        : 0;
+                    const groupDone = readInGroup > 0 && readInGroup === group.chapters.length;
+                    const hasCurrentInGroup =
+                      lastRead > 0 && group.chapters.some((c) => c.number === lastRead);
+
+                    return (
+                      <div
+                        key={group.key}
+                        className="overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleSection(group.label)}
+                          aria-expanded={isOpen}
+                          className={`flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition ${
+                            isOpen
+                              ? 'border-b border-indigo-500/20 bg-indigo-950/35 hover:bg-indigo-950/50'
+                              : 'bg-indigo-950/25 hover:bg-indigo-950/45'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+                                {group.label}
+                              </span>
+                              {hasCurrentInGroup && (
+                                <span className="rounded-full bg-indigo-500/25 px-2 py-0.2 text-[10px] font-semibold text-indigo-200">
+                                  En cours
+                                </span>
+                              )}
+                              {groupDone && (
+                                <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/20 px-2 py-0.2 text-[10px] font-semibold text-emerald-300">
+                                  <Check className="h-3 w-3" />
+                                  Terminé
+                                </span>
+                              )}
+                            </div>
+                            {group.blurb && isOpen && (
+                              <p className="mt-1 text-xs leading-relaxed text-zinc-400">
+                                {group.blurb}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2 text-xs text-zinc-400">
+                            <span className="rounded-full bg-black/30 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-300">
+                              {readInGroup > 0
+                                ? `${readInGroup}/${group.chapters.length}`
+                                : `${group.chapters.length} ${group.chapters.length > 1 ? 'tomes' : 'tome'}`}
+                            </span>
+                            {isOpen ? (
+                              <ChevronDown className="h-4 w-4 text-indigo-300" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 text-zinc-400" />
+                            )}
+                          </div>
+                        </button>
+
+                        {isOpen && (
+                          <div className="divide-y divide-zinc-800/70">
+                            {group.chapters.map((ch) => renderChapterRow(ch))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            }
+
+            return (
+              <div className="overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-900/40 divide-y divide-zinc-800/70">
+                {visibleChapters.map((ch) => renderChapterRow(ch))}
+              </div>
+            );
+          })()
         )}
       </section>
     </div>

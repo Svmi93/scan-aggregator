@@ -84,6 +84,29 @@ router.get('/chapters', async (req, res) => {
 });
 
 /**
+ * GET /api/comics/sommaire?editionUrl=...
+ * Charge à la demande le sommaire (numéros inclus + numéros de pages + covers) d'un album Comics Tracker.
+ */
+router.get('/comics/sommaire', async (req, res) => {
+  const editionUrl = String(req.query.editionUrl || '').trim();
+  if (!editionUrl) {
+    return res.status(400).json({ error: 'Le paramètre "editionUrl" est obligatoire.' });
+  }
+
+  const source = getSourceByName('Comics Tracker');
+  if (!source || typeof source.getEditionSommaire !== 'function') {
+    return res.status(404).json({ error: 'Source Comics Tracker indisponible.' });
+  }
+
+  try {
+    const data = await source.getEditionSommaire(editionUrl);
+    res.json(data);
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Impossible de charger le sommaire.' });
+  }
+});
+
+/**
  * GET /api/pages?source=...&chapterUrl=...
  * Récupère la liste des URLs d'images brutes d'un chapitre (avec cache TTL).
  */

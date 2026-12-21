@@ -996,6 +996,15 @@ export default function Reader({
     }
   }, [isPagedMode, pages.length, currentPage, pageStep, hasPrev, goToChapterIndex, activeIndex]);
 
+  // Remonte systématiquement en haut de la planche à chaque changement de page en mode 1 Page / 2 Pages
+  useEffect(() => {
+    if (!isPagedMode) return;
+    if (pagedViewportRef.current) {
+      pagedViewportRef.current.scrollTop = 0;
+    }
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [currentPage, isPagedMode]);
+
   useEffect(() => {
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));

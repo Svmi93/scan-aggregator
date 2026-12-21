@@ -473,6 +473,10 @@ export default function App() {
     [ensureInLibrary]
   );
 
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [view, detailManga?.manga_url]);
+
   const handleOpenDetailFromLibrary = useCallback((manga) => {
     setDetailOrigin('library');
     setDetailManga(manga);
