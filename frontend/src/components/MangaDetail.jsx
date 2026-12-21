@@ -187,6 +187,7 @@ export default function MangaDetail({
   const [downloadProgress, setDownloadProgress] = useState(null); // { label, done, total }
   const [offlineError, setOfflineError] = useState(null);
   const [showDownloadPanel, setShowDownloadPanel] = useState(false);
+  const [expandedSommaires, setExpandedSommaires] = useState(() => new Set());
   const [customBatchCount, setCustomBatchCount] = useState('15');
   const [rangeFrom, setRangeFrom] = useState('');
   const [rangeTo, setRangeTo] = useState('');
@@ -1829,123 +1830,184 @@ export default function MangaDetail({
               const isNew = !isRead && !isCurrent && dateInfo && dateInfo.diffDays < 7;
               const isOffline = offlineInfo.urls.has(ch.url);
               const isDownloadingThis = downloadingUrl === ch.url;
+              const sommaireList = Array.isArray(ch.sommaire) ? ch.sommaire : [];
+              const hasSommaire = sommaireList.length > 1;
+              const isSommaireOpen =
+                hasSommaire &&
+                (visibleChapters.length === 1 || expandedSommaires.has(ch.url));
+
+              const toggleSommaire = () => {
+                setExpandedSommaires((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(ch.url)) next.delete(ch.url);
+                  else next.add(ch.url);
+                  return next;
+                });
+              };
 
               return (
-                <div
-                  key={ch.url}
-                  className={`flex items-center justify-between gap-2 px-4 py-2.5 transition hover:bg-zinc-800/70 ${
-                    isCurrent ? 'bg-indigo-950/30' : ''
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenChapter(manga, ch)}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 py-0.5 text-left"
-                  >
-                    <span
-                      className={`truncate text-sm font-medium ${
-                        isCurrent
-                          ? 'font-semibold text-indigo-300'
-                          : isRead
-                            ? 'text-zinc-500'
-                            : 'text-zinc-100'
-                      }`}
-                    >
-                      {ch.title}
-                    </span>
-
-                    {isCurrent && (
-                      <span className="shrink-0 rounded-md bg-indigo-500/20 px-2 py-0.5 text-[11px] font-semibold text-indigo-300">
-                        {isMidChapter
-                          ? `En cours · P.${manga.last_read_page || 1} (${Math.round(
-                              manga.last_scroll_percent
-                            )}%)`
-                          : 'Dernier lu'}
-                      </span>
-                    )}
-
-                    {isRead && (
-                      <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-emerald-500/80">
-                        <Check className="h-3.5 w-3.5" />
-                        Lu
-                      </span>
-                    )}
-
-                    {isNew && (
-                      <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-300">
-                        Nouveau
-                      </span>
-                    )}
-                  </button>
-
-                  {/* Date d'ajout + hors-ligne + bouton marque-page 1 clic */}
-                  <div className="flex shrink-0 items-center gap-2">
-                    <div className="flex flex-col items-end text-right">
-                      {dateInfo ? (
-                        <>
-                          <span
-                            className={`text-xs font-medium ${
-                              dateInfo.freshness === 'fresh'
-                                ? 'text-emerald-400'
-                                : dateInfo.freshness === 'old'
-                                  ? 'text-zinc-500'
-                                  : 'text-zinc-300'
-                            }`}
-                          >
-                            {dateInfo.relative}
-                          </span>
-                          <span className="text-[11px] text-zinc-500">{dateInfo.exact}</span>
-                        </>
-                      ) : (
-                        <span className="text-xs text-zinc-600">—</span>
-                      )}
-                    </div>
-
-                    {isOffline ? (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSingleOffline(ch)}
-                        title="Disponible hors-ligne (cliquer pour supprimer du stockage local)"
-                        aria-label={`Supprimer ${ch.title} du stockage hors-ligne`}
-                        className="rounded-lg bg-emerald-500/15 p-1.5 text-emerald-400 transition hover:bg-red-500/20 hover:text-red-300"
-                      >
-                        <WifiOff className="h-3.5 w-3.5" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={Boolean(downloadingUrl)}
-                        onClick={() => handleDownloadSingle(ch)}
-                        title={`Télécharger ${ch.title} pour lire hors-ligne`}
-                        aria-label={`Télécharger ${ch.title} hors-ligne`}
-                        className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-700/80 hover:text-emerald-300 disabled:opacity-40"
-                      >
-                        {isDownloadingThis ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    )}
-
+                <div key={ch.url} className={isCurrent ? 'bg-indigo-950/30' : ''}>
+                  <div className="flex items-center justify-between gap-2 px-4 py-2.5 transition hover:bg-zinc-800/70">
                     <button
                       type="button"
-                      onClick={() => applyManualChapter(ch.number, ch.url)}
-                      title={`Placer ma lecture au ${ch.title}`}
-                      aria-label={`Placer ma lecture au ${ch.title}`}
-                      className={`rounded-lg p-1.5 transition ${
-                        isCurrent
-                          ? 'bg-indigo-500/20 text-indigo-300'
-                          : 'text-zinc-500 hover:bg-zinc-700/80 hover:text-indigo-300'
-                      }`}
+                      onClick={() => onOpenChapter(manga, ch)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 py-0.5 text-left"
                     >
-                      {isCurrent ? (
-                        <BookmarkCheck className="h-4 w-4" />
-                      ) : (
-                        <Bookmark className="h-4 w-4" />
+                      <span
+                        className={`truncate text-sm font-medium ${
+                          isCurrent
+                            ? 'font-semibold text-indigo-300'
+                            : isRead
+                              ? 'text-zinc-500'
+                              : 'text-zinc-100'
+                        }`}
+                      >
+                        {ch.title}
+                      </span>
+
+                      {isCurrent && (
+                        <span className="shrink-0 rounded-md bg-indigo-500/20 px-2 py-0.5 text-[11px] font-semibold text-indigo-300">
+                          {isMidChapter
+                            ? `En cours · P.${manga.last_read_page || 1} (${Math.round(
+                                manga.last_scroll_percent
+                              )}%)`
+                            : 'Dernier lu'}
+                        </span>
+                      )}
+
+                      {isRead && (
+                        <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-emerald-500/80">
+                          <Check className="h-3.5 w-3.5" />
+                          Lu
+                        </span>
+                      )}
+
+                      {isNew && (
+                        <span className="shrink-0 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-emerald-300">
+                          Nouveau
+                        </span>
                       )}
                     </button>
+
+                    {/* Sommaire toggle + Date d'ajout + hors-ligne + bouton marque-page 1 clic */}
+                    <div className="flex shrink-0 items-center gap-2">
+                      {hasSommaire && visibleChapters.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={toggleSommaire}
+                          className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                            isSommaireOpen
+                              ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                              : 'border-zinc-700/80 bg-zinc-900 text-zinc-300 hover:border-indigo-500/50 hover:text-white'
+                          }`}
+                        >
+                          Sommaire ({sommaireList.length})
+                        </button>
+                      )}
+
+                      <div className="flex flex-col items-end text-right">
+                        {dateInfo ? (
+                          <>
+                            <span
+                              className={`text-xs font-medium ${
+                                dateInfo.freshness === 'fresh'
+                                  ? 'text-emerald-400'
+                                  : dateInfo.freshness === 'old'
+                                    ? 'text-zinc-500'
+                                    : 'text-zinc-300'
+                              }`}
+                            >
+                              {dateInfo.relative}
+                            </span>
+                            <span className="text-[11px] text-zinc-500">{dateInfo.exact}</span>
+                          </>
+                        ) : (
+                          <span className="text-xs text-zinc-600">—</span>
+                        )}
+                      </div>
+
+                      {isOffline ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleOffline(ch)}
+                          title="Disponible hors-ligne (cliquer pour supprimer du stockage local)"
+                          aria-label={`Supprimer ${ch.title} du stockage hors-ligne`}
+                          className="rounded-lg bg-emerald-500/15 p-1.5 text-emerald-400 transition hover:bg-red-500/20 hover:text-red-300"
+                        >
+                          <WifiOff className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(downloadingUrl)}
+                          onClick={() => handleDownloadSingle(ch)}
+                          title={`Télécharger ${ch.title} pour lire hors-ligne`}
+                          aria-label={`Télécharger ${ch.title} hors-ligne`}
+                          className="rounded-lg p-1.5 text-zinc-500 transition hover:bg-zinc-700/80 hover:text-emerald-300 disabled:opacity-40"
+                        >
+                          {isDownloadingThis ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => applyManualChapter(ch.number, ch.url)}
+                        title={`Placer ma lecture au ${ch.title}`}
+                        aria-label={`Placer ma lecture au ${ch.title}`}
+                        className={`rounded-lg p-1.5 transition ${
+                          isCurrent
+                            ? 'bg-indigo-500/20 text-indigo-300'
+                            : 'text-zinc-500 hover:bg-zinc-700/80 hover:text-indigo-300'
+                        }`}
+                      >
+                        {isCurrent ? (
+                          <BookmarkCheck className="h-4 w-4" />
+                        ) : (
+                          <Bookmark className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Sommaire cliquable (numéros inclus dans l'album avec saut direct à la page) */}
+                  {isSommaireOpen && (
+                    <div className="border-t border-zinc-800/60 bg-zinc-950/55 px-4 py-3">
+                      <div className="mb-2 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        <span>Sommaire · {sommaireList.length} numéros inclus</span>
+                        <span className="font-normal normal-case text-zinc-500">
+                          Clique sur un numéro pour ouvrir directement à sa page
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {sommaireList.map((entry) => (
+                          <button
+                            key={`${ch.url}-som-${entry.index}`}
+                            type="button"
+                            onClick={() => onOpenChapter(manga, ch, entry.page)}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-900/70 px-3 py-2 text-left text-xs transition hover:border-indigo-500/60 hover:bg-zinc-800/80"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-500/15 text-[10px] font-bold text-indigo-300">
+                                {entry.index}
+                              </span>
+                              <span className="truncate font-medium text-zinc-200">
+                                {entry.title}
+                              </span>
+                            </span>
+                            {entry.page ? (
+                              <span className="shrink-0 rounded-md bg-zinc-800 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400">
+                                p. {entry.page}
+                              </span>
+                            ) : null}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -563,10 +563,12 @@ export default function App() {
   );
 
   const handleOpenChapterFromDetail = useCallback(
-    async (manga, chapter) => {
+    async (manga, chapter, startPage = null) => {
       try {
         const saved = await ensureInLibrary(manga, 'READING');
+        const hasExplicitPage = Number(startPage) > 1;
         const isResumingSame =
+          !hasExplicitPage &&
           Number(saved.last_read_chapter) === Number(chapter.number) &&
           saved.last_scroll_percent < 95 &&
           (Number(saved.last_read_page) > 1 || saved.last_scroll_percent > 2);
@@ -576,6 +578,7 @@ export default function App() {
           manga: saved,
           mode: isResumingSame ? 'resume' : 'chapter',
           initialChapterUrl: chapter.url,
+          initialPage: hasExplicitPage ? Number(startPage) : null,
         });
         setView('reader');
       } catch (err) {
@@ -744,6 +747,7 @@ export default function App() {
         manga={readerState.manga}
         initialMode={readerState.mode}
         initialChapterUrl={readerState.initialChapterUrl}
+        initialPage={readerState.initialPage || null}
         onBack={handleBackFromReader}
         onProgressUpdated={upsertLocalLibraryItem}
       />

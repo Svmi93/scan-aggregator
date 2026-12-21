@@ -1,4 +1,4 @@
-import { httpClient } from '../utils/http.js';
+import { httpClient, runWithConcurrency } from '../utils/http.js';
 import { TTLCache } from '../utils/cache.js';
 import { summarizeEntries } from '../utils/chapters.js';
 import { getSourceBaseUrl, rewriteUrlToCurrentDomain } from '../config/domains.js';
@@ -87,6 +87,115 @@ async function fetchScantradSeries() {
 
 function naturalSortKeys(keys) {
   return [...keys].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+}
+
+function buildSommaireList(pp) {
+  const rawSommaire = Array.isArray(pp?.sommaire) ? pp.sommaire : [];
+  const tableContent = Array.isArray(pp?.edition?.table_content) ? pp.edition.table_content : [];
+  if (rawSommaire.length === 0) return [];
+
+  return rawSommaire
+    .map((item, idx) => {
+      const rawPage = Number(tableContent[idx]);
+      return {
+        index: idx + 1,
+        title: String(item?.title || `Numéro ${idx + 1}`).trim(),
+        page: Number.isFinite(rawPage) && rawPage > 0 ? rawPage : null,
+      };
+    })
+    .filter((s) => s.title);
+}
+
+/**
+ * Enrichit les éditions Comics Tracker (sommaire + pages) et déduplique automatiquement
+ * les revues/fascicules (ex. n°1, n°2, n°3, n°4) déjà intégralement inclus dans un album complet.
+ */
+async function buildCleanEditionChapters(rawEditions, baseUrl) {
+  const unique = [];
+  const seen = new Set();
+  for (const ed of rawEditions) {
+    if (!ed?.id || !ed?.french_title || seen.has(ed.id)) continue;
+    seen.add(ed.id);
+    unique.push(ed);
+  }
+
+  // Enrichit via /comics/<id> (sommaire + issue_ids + page_count) pour les groupes raisonnables (<= 16)
+  const enriched = unique.map((ed) => ({
+    ed,
+    issueIds: Array.isArray(ed.issue_ids) ? ed.issue_ids.filter(Boolean) : [],
+    hasLink: ed.link === undefined ? true : Boolean(ed.link),
+    pageCount: Number(ed.page_count) || null,
+    releaseDate: ed.release_date || ed.created_at || null,
+    sommaire: [],
+  }));
+
+  if (enriched.length <= 16) {
+    await runWithConcurrency(enriched, 5, async (entry) => {
+      try {
+        const pp = await fetchNextPageProps(`/comics/${encodeURIComponent(entry.ed.id)}`);
+        const detailEd = pp?.edition;
+        if (detailEd) {
+          if (Array.isArray(detailEd.issue_ids) && detailEd.issue_ids.length > 0) {
+            entry.issueIds = detailEd.issue_ids.filter(Boolean);
+          }
+          entry.hasLink = Boolean(detailEd.link);
+          entry.pageCount = Number(detailEd.page_count) || entry.pageCount;
+          entry.releaseDate = detailEd.release_date || detailEd.created_at || entry.releaseDate;
+        }
+        entry.sommaire = buildSommaireList(pp);
+      } catch {
+        // Garde les infos de base si la fiche échoue
+      }
+    });
+  }
+
+  // Garde les éditions lisibles en ligne si au moins une dispose d'un lien lecteur
+  const hasAnyReadable = enriched.some((e) => e.hasLink);
+  const candidates = hasAnyReadable ? enriched.filter((e) => e.hasLink) : enriched;
+
+  // Supprime toute édition dont 100 % des issue_ids sont déjà contenus dans une édition plus complète
+  const issueSets = candidates.map((c) => new Set(c.issueIds));
+  const kept = candidates.filter((cand, idx) => {
+    const myIssues = cand.issueIds;
+    if (myIssues.length === 0) return true;
+
+    for (let j = 0; j < candidates.length; j++) {
+      if (j === idx) continue;
+      const other = candidates[j];
+      const otherSet = issueSets[j];
+      if (otherSet.size <= myIssues.length) continue;
+
+      let allIncluded = true;
+      for (const id of myIssues) {
+        if (!otherSet.has(id)) {
+          allIncluded = false;
+          break;
+        }
+      }
+      if (allIncluded) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  return kept
+    .map((entry, idx) => {
+      const ed = entry.ed;
+      const num = extractEditionNumber(ed.french_title, idx + 1);
+      const kind =
+        entry.sommaire.length > 1 || !isIssueTitle(ed.french_title) ? 'tome' : 'chapter';
+      return {
+        number: num,
+        kind,
+        title: entry.pageCount ? `${ed.french_title} (${entry.pageCount} p.)` : ed.french_title,
+        url: `${baseUrl}/comics/${encodeURIComponent(ed.id)}`,
+        date: entry.releaseDate,
+        pageCount: entry.pageCount,
+        sommaire: entry.sommaire.length > 0 ? entry.sommaire : undefined,
+      };
+    })
+    .sort((a, b) => a.number - b.number);
 }
 
 export const comicsTrackerSource = {
@@ -495,37 +604,14 @@ export const comicsTrackerSource = {
       });
 
       const list = matching.length > 0 ? matching : rawItems.slice(0, 20);
-      const seen = new Set();
-      return list
-        .filter((ed) => {
-          if (!ed?.id || seen.has(ed.id)) return false;
-          seen.add(ed.id);
-          return true;
-        })
-        .map((ed, idx) => ({
-          number: extractEditionNumber(ed.french_title, idx + 1),
-          kind: isIssueTitle(ed.french_title) ? 'chapter' : 'tome',
-          title: ed.french_title,
-          url: `${baseUrl}/comics/${encodeURIComponent(ed.id)}`,
-          date: ed.release_date || null,
-        }))
-        .sort((a, b) => a.number - b.number);
+      return buildCleanEditionChapters(list, baseUrl);
     }
 
     // 3. Série (/serie/<id>)
     if (pathname.startsWith('/serie/')) {
       const pp = await fetchNextPageProps(pathname);
       const editions = Array.isArray(pp?.frenchEditions) ? pp.frenchEditions : [];
-      return editions
-        .filter((ed) => ed?.id && ed?.french_title)
-        .map((ed, idx) => ({
-          number: extractEditionNumber(ed.french_title, idx + 1),
-          kind: isIssueTitle(ed.french_title) ? 'chapter' : 'tome',
-          title: ed.page_count ? `${ed.french_title} (${ed.page_count} p.)` : ed.french_title,
-          url: `${baseUrl}/comics/${encodeURIComponent(ed.id)}`,
-          date: ed.release_date || ed.created_at || null,
-        }))
-        .sort((a, b) => a.number - b.number);
+      return buildCleanEditionChapters(editions, baseUrl);
     }
 
     // 4. Run (/run/<id>)
@@ -535,32 +621,14 @@ export const comicsTrackerSource = {
       const editions = sections.flatMap((sec) =>
         Array.isArray(sec?.frenchEditions) ? sec.frenchEditions : []
       );
-      return editions
-        .filter((ed) => ed?.id && ed?.french_title)
-        .map((ed, idx) => ({
-          number: extractEditionNumber(ed.french_title, idx + 1),
-          kind: isIssueTitle(ed.french_title) ? 'chapter' : 'tome',
-          title: ed.page_count ? `${ed.french_title} (${ed.page_count} p.)` : ed.french_title,
-          url: `${baseUrl}/comics/${encodeURIComponent(ed.id)}`,
-          date: ed.release_date || ed.created_at || null,
-        }))
-        .sort((a, b) => a.number - b.number);
+      return buildCleanEditionChapters(editions, baseUrl);
     }
 
     // 5. Univers / Période (/period/<id>)
     if (pathname.startsWith('/period/')) {
       const pp = await fetchNextPageProps(pathname);
       const editions = Array.isArray(pp?.editions) ? pp.editions : [];
-      return editions
-        .filter((ed) => ed?.id && ed?.french_title)
-        .map((ed, idx) => ({
-          number: extractEditionNumber(ed.french_title, idx + 1),
-          kind: isIssueTitle(ed.french_title) ? 'chapter' : 'tome',
-          title: ed.french_title,
-          url: `${baseUrl}/comics/${encodeURIComponent(ed.id)}`,
-          date: ed.release_date || ed.created_at || null,
-        }))
-        .sort((a, b) => a.number - b.number);
+      return buildCleanEditionChapters(editions, baseUrl);
     }
 
     // 6. Édition unique (/comics/<editionId>)
@@ -570,13 +638,16 @@ export const comicsTrackerSource = {
       if (!ed?.id) {
         throw new Error('Édition introuvable sur Comics Tracker.');
       }
+      const sommaire = buildSommaireList(pp);
       return [
         {
           number: extractEditionNumber(ed.french_title, 1),
-          kind: isIssueTitle(ed.french_title) ? 'chapter' : 'tome',
+          kind: sommaire.length > 1 || !isIssueTitle(ed.french_title) ? 'tome' : 'chapter',
           title: ed.page_count ? `${ed.french_title} (${ed.page_count} p.)` : ed.french_title,
           url: `${baseUrl}/comics/${encodeURIComponent(ed.id)}`,
           date: ed.release_date || ed.created_at || null,
+          pageCount: Number(ed.page_count) || null,
+          sommaire: sommaire.length > 0 ? sommaire : undefined,
         },
       ];
     }

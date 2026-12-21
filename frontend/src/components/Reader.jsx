@@ -229,6 +229,7 @@ export default function Reader({
   manga,
   initialMode = 'resume',
   initialChapterUrl = null,
+  initialPage = null,
   onBack,
   onProgressUpdated,
 }) {
@@ -380,14 +381,22 @@ export default function Reader({
   const isRestoringRef = useRef(false);
   const [priorityCenterIndex, setPriorityCenterIndex] = useState(0);
   const pendingResumeRef = useRef(
-    initialMode === 'resume' &&
-      (Number(manga.last_read_page) > 1 || Number(manga.last_scroll_percent) > 2)
+    Number(initialPage) > 1
       ? {
-          chapterNumber: Number(manga.last_read_chapter) || 0,
-          page: Math.max(1, Number(manga.last_read_page) || 1),
-          scrollPercent: Number(manga.last_scroll_percent) || 0,
+          chapterNumber: null,
+          chapterUrl: initialChapterUrl || null,
+          page: Math.max(1, Number(initialPage)),
+          scrollPercent: 0,
         }
-      : null
+      : initialMode === 'resume' &&
+          (Number(manga.last_read_page) > 1 || Number(manga.last_scroll_percent) > 2)
+        ? {
+            chapterNumber: Number(manga.last_read_chapter) || 0,
+            chapterUrl: null,
+            page: Math.max(1, Number(manga.last_read_page) || 1),
+            scrollPercent: Number(manga.last_scroll_percent) || 0,
+          }
+        : null
   );
 
   const activeChapter = activeIndex >= 0 ? chapters[activeIndex] : null;
@@ -571,7 +580,10 @@ export default function Reader({
 
       const isResumingThisChapter =
         pendingResumeRef.current &&
-        pendingResumeRef.current.chapterNumber === activeChapter.number;
+        ((pendingResumeRef.current.chapterUrl &&
+          pendingResumeRef.current.chapterUrl === activeChapter.url) ||
+          (pendingResumeRef.current.chapterNumber !== null &&
+            pendingResumeRef.current.chapterNumber === activeChapter.number));
 
       const initialPage = isResumingThisChapter ? pendingResumeRef.current.page : 1;
       const initialPct = isResumingThisChapter ? pendingResumeRef.current.scrollPercent : 0;
@@ -668,7 +680,12 @@ export default function Reader({
   // 3. Reprise exacte de la position (page/scroll) en mode Webtoon (et toast en mode Page)
   useEffect(() => {
     if (!activeChapter || pages.length === 0 || !pendingResumeRef.current) return;
-    if (pendingResumeRef.current.chapterNumber !== activeChapter.number) {
+    const matchesPending =
+      (pendingResumeRef.current.chapterUrl &&
+        pendingResumeRef.current.chapterUrl === activeChapter.url) ||
+      (pendingResumeRef.current.chapterNumber !== null &&
+        pendingResumeRef.current.chapterNumber === activeChapter.number);
+    if (!matchesPending) {
       pendingResumeRef.current = null;
       isRestoringRef.current = false;
       return;
